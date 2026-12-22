@@ -1,0 +1,85 @@
+module std::json
+
+// Pure-FEF9 reusable structural JSON scanning & validation helpers (zero extern "C").
+
+pub pure fn json_skip_ws(buf: ptr, len: i64, start_pos: i64) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = start_pos
+    unsafe {
+        while p < len {
+            let c = ptr_read_u8(buf, p)
+            if c == 32 || c == 9 || c == 10 || c == 13 {
+                p += 1
+            } else {
+                break
+            }
+        }
+    }
+    return p
+}
+
+pub pure fn json_skip_string(buf: ptr, len: i64, start_pos: i64) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = start_pos
+    if p >= len { return -1 }
+    unsafe {
+        if ptr_read_u8(buf, p) != 34 { return -1 }
+        p += 1
+        while p < len {
+            let c = ptr_read_u8(buf, p)
+            p += 1
+            if c == 34 {
+                return p
+            }
+            if c == 92 {
+                if p >= len { return -1 }
+                let esc = ptr_read_u8(buf, p)
+                if esc == 117 {
+                    p += 5
+                } else {
+                    p += 1
+                }
+                if p > len { return -1 }
+            }
+        }
+    }
+    return -1
+}
+
+pub pure fn json_parse_i64(buf: ptr, len: i64, start_pos: i64, out_val: *mut i64) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = json_skip_ws(buf, len, start_pos)
+    let mut neg: i32 = 0
+    let mut v: i64 = 0
+    unsafe {
+        if p < len && ptr_read_u8(buf, p) == 45 {
+            neg = 1
+            p += 1
+        }
+        if p >= len { return -1 }
+        let c0 = ptr_read_u8(buf, p)
+        if c0 == 48 {
+            p += 1
+        } else if c0 >= 49 && c0 <= 57 {
+            while p < len {
+                let d = ptr_read_u8(buf, p)
+                if d >= 48 && d <= 57 {
+                    v = v * 10 + ((d - 48) as i64)
+                    p += 1
+                } else {
+                    break
+                }
+            }
+        } else {
+            return -1
+        }
+        if neg != 0 {
+            v = -v
+        }
+        ptr_write_u64(out_val, 0, v as u64)
+    }
+    return p
+}

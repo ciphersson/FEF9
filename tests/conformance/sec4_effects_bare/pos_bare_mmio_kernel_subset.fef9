@@ -1,0 +1,22 @@
+// SPEC: 4.4
+// EXPECT: CHECK_PASS
+// MODE: bare
+// STAGE2: yes
+module conf::sec4_bare
+
+static mut SCRATCH: u32[4]
+
+pub fn write_reg(addr: u64, val: u32)
+    effects [hw_io]
+{
+    unsafe {
+        mmio_write32(addr, val)
+    }
+}
+
+pub fn init_scratch() -> u32
+    effects [mut_global]
+{
+    SCRATCH[0] = 42
+    return SCRATCH[0]
+}

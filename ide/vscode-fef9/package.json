@@ -1,0 +1,128 @@
+{
+  "name": "fef9-lang",
+  "displayName": "FEF9 Language Support",
+  "description": "Syntax highlighting, LSP diagnostics, hover, completion, go-to-definition, formatting, and build tasks for FEF9 (.fef9).",
+  "version": "1.0.0",
+  "publisher": "fef9-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:fef9"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "fef9",
+        "aliases": [
+          "FEF9",
+          "fef9"
+        ],
+        "extensions": [
+          ".fef9"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "fef9",
+        "scopeName": "source.fef9",
+        "path": "./syntaxes/fef9.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "FEF9",
+      "properties": {
+        "fef9.serverPath": {
+          "type": "string",
+          "default": "fef9c",
+          "description": "Path to the fef9c executable used for LSP and build tasks."
+        },
+        "fef9.effectInlayHints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred effects inline on functions missing explicit effects [...]."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "fef9.check",
+        "title": "FEF9: Check Current File"
+      },
+      {
+        "command": "fef9.testUb",
+        "title": "FEF9: Run Tests (--check-ub)"
+      },
+      {
+        "command": "fef9.buildRelease",
+        "title": "FEF9: Build Release Binary"
+      },
+      {
+        "command": "fef9.restartServer",
+        "title": "FEF9: Restart Language Server"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "fef9",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "check",
+              "lint",
+              "test",
+              "build",
+              "run"
+            ],
+            "description": "FEF9 CLI subcommand to run."
+          },
+          "file": {
+            "type": "string",
+            "description": "Target .fef9 file path."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Additional arguments passed to fef9c."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "fef9c",
+        "owner": "fef9",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(error|warning)\\[([EL]\\d+)\\]\\s+\\(([^)]+)\\):\\s+(.*)$",
+            "severity": 1,
+            "code": 2,
+            "message": 4
+          },
+          {
+            "regexp": "^\\s+-->\\s+([^:]+):(\\d+):(\\d+)$",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
+      }
+    ]
+  }
+}

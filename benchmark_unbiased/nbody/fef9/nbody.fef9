@@ -1,0 +1,203 @@
+module bench::nbody
+
+// Tier A nbody: 100% pure FEF9 (zero extern "C").
+// Uses native LLVM hardware sqrt() (`@llvm.sqrt.f64`), print_f64_fixed(),
+// scientific notation, and all-10-parallel register-promoted body pairs.
+
+pub fn main() -> i32
+    effects [io]
+{
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let days_per_year: f64 = 365.24
+    let dt: f64 = 0.01
+
+    let mut x: f64[5] = [
+        0.0,
+        4.84143144246472090e+00,
+        8.34336671824457987e+00,
+        1.28943695621391310e+01,
+        1.53796971148509165e+01
+    ]
+    let mut y: f64[5] = [
+        0.0,
+        -1.16032004402742839e+00,
+        4.12479856412430479e+00,
+        -1.51111514016986312e+01,
+        -2.59193146099879641e+01
+    ]
+    let mut z: f64[5] = [
+        0.0,
+        -1.03622044471123109e-01,
+        -4.03523417114321381e-01,
+        -2.23307578892655734e-01,
+        1.79258772950371181e-01
+    ]
+    let mut vx: f64[5] = [
+        0.0,
+        1.66007664274403694e-03 * days_per_year,
+        -2.76742510726862411e-03 * days_per_year,
+        2.96460137564761618e-03 * days_per_year,
+        2.68067772490389322e-03 * days_per_year
+    ]
+    let mut vy: f64[5] = [
+        0.0,
+        7.69901118419740425e-03 * days_per_year,
+        4.99852801234917238e-03 * days_per_year,
+        2.37847173959480950e-03 * days_per_year,
+        1.62824170038242295e-03 * days_per_year
+    ]
+    let mut vz: f64[5] = [
+        0.0,
+        -6.90460016972063023e-05 * days_per_year,
+        2.30417297573763929e-05 * days_per_year,
+        -2.96589568540237556e-05 * days_per_year,
+        -9.51592254519715870e-05 * days_per_year
+    ]
+    let mass: f64[5] = [
+        solar_mass,
+        9.54791938424326609e-04 * solar_mass,
+        2.85885980666130812e-04 * solar_mass,
+        4.36624404335156298e-05 * solar_mass,
+        5.15138902046611451e-05 * solar_mass
+    ]
+
+    let mut px: f64 = 0.0
+    let mut py: f64 = 0.0
+    let mut pz: f64 = 0.0
+    for i in 0..5 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0] = -px / solar_mass
+    vy[0] = -py / solar_mass
+    vz[0] = -pz / solar_mass
+
+    let mut e0: f64 = 0.0
+    for i in 0..5 {
+        let mi = mass[i]
+        e0 += 0.5 * mi * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        let mut j: i64 = i + 1
+        while j < 5 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            e0 -= (mi * mass[j]) / sqrt(dx * dx + dy * dy + dz * dz)
+            j += 1
+        }
+    }
+    print_f64_fixed(e0, 9)
+
+    let mut x0: f64 = x[0]; let mut y0: f64 = y[0]; let mut z0: f64 = z[0]
+    let mut vx0: f64 = vx[0]; let mut vy0: f64 = vy[0]; let mut vz0: f64 = vz[0]; let m0: f64 = mass[0]
+    let mut x1: f64 = x[1]; let mut y1: f64 = y[1]; let mut z1: f64 = z[1]
+    let mut vx1: f64 = vx[1]; let mut vy1: f64 = vy[1]; let mut vz1: f64 = vz[1]; let m1: f64 = mass[1]
+    let mut x2: f64 = x[2]; let mut y2: f64 = y[2]; let mut z2: f64 = z[2]
+    let mut vx2: f64 = vx[2]; let mut vy2: f64 = vy[2]; let mut vz2: f64 = vz[2]; let m2: f64 = mass[2]
+    let mut x3: f64 = x[3]; let mut y3: f64 = y[3]; let mut z3: f64 = z[3]
+    let mut vx3: f64 = vx[3]; let mut vy3: f64 = vy[3]; let mut vz3: f64 = vz[3]; let m3: f64 = mass[3]
+    let mut x4: f64 = x[4]; let mut y4: f64 = y[4]; let mut z4: f64 = z[4]
+    let mut vx4: f64 = vx[4]; let mut vy4: f64 = vy[4]; let mut vz4: f64 = vz[4]; let m4: f64 = mass[4]
+
+    for step in 0..5000000 {
+        let dx0 = x0 - x1; let dy0 = y0 - y1; let dz0 = z0 - z1
+        let ds0 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0
+
+        let dx1 = x0 - x2; let dy1 = y0 - y2; let dz1 = z0 - z2
+        let ds1 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1
+
+        let dx2 = x0 - x3; let dy2 = y0 - y3; let dz2 = z0 - z3
+        let ds2 = dx2 * dx2 + dy2 * dy2 + dz2 * dz2
+
+        let dx3 = x0 - x4; let dy3 = y0 - y4; let dz3 = z0 - z4
+        let ds3 = dx3 * dx3 + dy3 * dy3 + dz3 * dz3
+
+        let dx4 = x1 - x2; let dy4 = y1 - y2; let dz4 = z1 - z2
+        let ds4 = dx4 * dx4 + dy4 * dy4 + dz4 * dz4
+
+        let dx5 = x1 - x3; let dy5 = y1 - y3; let dz5 = z1 - z3
+        let ds5 = dx5 * dx5 + dy5 * dy5 + dz5 * dz5
+
+        let dx6 = x1 - x4; let dy6 = y1 - y4; let dz6 = z1 - z4
+        let ds6 = dx6 * dx6 + dy6 * dy6 + dz6 * dz6
+
+        let dx7 = x2 - x3; let dy7 = y2 - y3; let dz7 = z2 - z3
+        let ds7 = dx7 * dx7 + dy7 * dy7 + dz7 * dz7
+
+        let dx8 = x2 - x4; let dy8 = y2 - y4; let dz8 = z2 - z4
+        let ds8 = dx8 * dx8 + dy8 * dy8 + dz8 * dz8
+
+        let dx9 = x3 - x4; let dy9 = y3 - y4; let dz9 = z3 - z4
+        let ds9 = dx9 * dx9 + dy9 * dy9 + dz9 * dz9
+
+        let mag0 = 0.01 / (ds0 * sqrt(ds0))
+        let mag1 = 0.01 / (ds1 * sqrt(ds1))
+        let mag2 = 0.01 / (ds2 * sqrt(ds2))
+        let mag3 = 0.01 / (ds3 * sqrt(ds3))
+        let mag4 = 0.01 / (ds4 * sqrt(ds4))
+        let mag5 = 0.01 / (ds5 * sqrt(ds5))
+        let mag6 = 0.01 / (ds6 * sqrt(ds6))
+        let mag7 = 0.01 / (ds7 * sqrt(ds7))
+        let mag8 = 0.01 / (ds8 * sqrt(ds8))
+        let mag9 = 0.01 / (ds9 * sqrt(ds9))
+
+        vx0 -= dx0 * m1 * mag0; vy0 -= dy0 * m1 * mag0; vz0 -= dz0 * m1 * mag0
+        vx1 += dx0 * m0 * mag0; vy1 += dy0 * m0 * mag0; vz1 += dz0 * m0 * mag0
+
+        vx0 -= dx1 * m2 * mag1; vy0 -= dy1 * m2 * mag1; vz0 -= dz1 * m2 * mag1
+        vx2 += dx1 * m0 * mag1; vy2 += dy1 * m0 * mag1; vz2 += dz1 * m0 * mag1
+
+        vx0 -= dx2 * m3 * mag2; vy0 -= dy2 * m3 * mag2; vz0 -= dz2 * m3 * mag2
+        vx3 += dx2 * m0 * mag2; vy3 += dy2 * m0 * mag2; vz3 += dz2 * m0 * mag2
+
+        vx0 -= dx3 * m4 * mag3; vy0 -= dy3 * m4 * mag3; vz0 -= dz3 * m4 * mag3
+        vx4 += dx3 * m0 * mag3; vy4 += dy3 * m0 * mag3; vz4 += dz3 * m0 * mag3
+
+        vx1 -= dx4 * m2 * mag4; vy1 -= dy4 * m2 * mag4; vz1 -= dz4 * m2 * mag4
+        vx2 += dx4 * m1 * mag4; vy2 += dy4 * m1 * mag4; vz2 += dz4 * m1 * mag4
+
+        vx1 -= dx5 * m3 * mag5; vy1 -= dy5 * m3 * mag5; vz1 -= dz5 * m3 * mag5
+        vx3 += dx5 * m1 * mag5; vy3 += dy5 * m1 * mag5; vz3 += dz5 * m1 * mag5
+
+        vx1 -= dx6 * m4 * mag6; vy1 -= dy6 * m4 * mag6; vz1 -= dz6 * m4 * mag6
+        vx4 += dx6 * m1 * mag6; vy4 += dy6 * m1 * mag6; vz4 += dz6 * m1 * mag6
+
+        vx2 -= dx7 * m3 * mag7; vy2 -= dy7 * m3 * mag7; vz2 -= dz7 * m3 * mag7
+        vx3 += dx7 * m2 * mag7; vy3 += dy7 * m2 * mag7; vz3 += dz7 * m2 * mag7
+
+        vx2 -= dx8 * m4 * mag8; vy2 -= dy8 * m4 * mag8; vz2 -= dz8 * m4 * mag8
+        vx4 += dx8 * m2 * mag8; vy4 += dy8 * m2 * mag8; vz4 += dz8 * m2 * mag8
+
+        vx3 -= dx9 * m4 * mag9; vy3 -= dy9 * m4 * mag9; vz3 -= dz9 * m4 * mag9
+        vx4 += dx9 * m3 * mag9; vy4 += dy9 * m3 * mag9; vz4 += dz9 * m3 * mag9
+
+        x0 += dt * vx0; y0 += dt * vy0; z0 += dt * vz0
+        x1 += dt * vx1; y1 += dt * vy1; z1 += dt * vz1
+        x2 += dt * vx2; y2 += dt * vy2; z2 += dt * vz2
+        x3 += dt * vx3; y3 += dt * vy3; z3 += dt * vz3
+        x4 += dt * vx4; y4 += dt * vy4; z4 += dt * vz4
+    }
+
+    x[0] = x0; y[0] = y0; z[0] = z0; vx[0] = vx0; vy[0] = vy0; vz[0] = vz0
+    x[1] = x1; y[1] = y1; z[1] = z1; vx[1] = vx1; vy[1] = vy1; vz[1] = vz1
+    x[2] = x2; y[2] = y2; z[2] = z2; vx[2] = vx2; vy[2] = vy2; vz[2] = vz2
+    x[3] = x3; y[3] = y3; z[3] = z3; vx[3] = vx3; vy[3] = vy3; vz[3] = vz3
+    x[4] = x4; y[4] = y4; z[4] = z4; vx[4] = vx4; vy[4] = vy4; vz[4] = vz4
+
+    let mut e1: f64 = 0.0
+    for i in 0..5 {
+        let mi = mass[i]
+        e1 += 0.5 * mi * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        let mut j: i64 = i + 1
+        while j < 5 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            e1 -= (mi * mass[j]) / sqrt(dx * dx + dy * dy + dz * dz)
+            j += 1
+        }
+    }
+    print_f64_fixed(e1, 9)
+    return 0
+}

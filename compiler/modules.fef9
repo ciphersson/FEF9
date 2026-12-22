@@ -1,0 +1,191 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Multi-File Module & Include Loader
+// Handles recursive `include "rel.fef9"` with deduplication and E1001 cycles.
+// ============================================================================
+
+pub fn sid_list_contains(buf: ptr, len: i64, sid: i64) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    while i < len {
+        let mut v: i64 = 0
+        unsafe { v = ptr_read_u64(buf, i) as i64 }
+        if v == sid { return true }
+        i += 1
+    }
+    return false
+}
+
+pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
+    effects [alloc, io, ffi]
+{
+    if sid_list_contains(cx.active_sids, cx.active_len, path_sid) {
+        emit_err_name(cx, "E1001", 1, 1, "Circular module/include dependency detected:", path_sid)
+        return false
+    }
+    if sid_list_contains(cx.loaded_sids, cx.loaded_len, path_sid) {
+        return true
+    }
+
+    let mut flen: i64 = 0
+    let fbuf = sh_read_file(pool_ptr(cx, path_sid), &mut flen)
+    if ptr_to_u64(fbuf) == 0 {
+        emit_err_name(cx, "E1005", 1, 1, "Failed to read source file", path_sid)
+        return false
+    }
+
+    // Mark active
+    let acap = grow_cap_i64(cx.active_cap, cx.active_len, 1)
+    cx.active_sids = buf_grow_i64(cx.active_sids, cx.active_len, cx.active_cap, 1)
+    cx.active_cap = acap
+    unsafe { ptr_write_u64(cx.active_sids, cx.active_len, path_sid as u64) }
+    cx.active_len += 1
+
+    // Collect `include "..."` paths in this file in deterministic source order
+    let dir_sid = dir_of_path(cx, path_sid)
+    let mut incs: ptr = u64_to_ptr(0)
+    let mut incs_len: i64 = 0
+    let mut incs_cap: i64 = 0
+
+    let mut pos: i64 = 0
+    while pos < flen {
+        let mut b: u8 = 0
+        unsafe { b = ptr_read_u8(fbuf, pos) }
+        // Skip line comments
+        if b == 47 && pos + 1 < flen {
+            let mut n: u8 = 0
+            unsafe { n = ptr_read_u8(fbuf, pos + 1) }
+            if n == 47 {
+                while pos < flen {
+                    let mut c: u8 = 0
+                    unsafe { c = ptr_read_u8(fbuf, pos) }
+                    if c == 10 { break }
+                    pos += 1
+                }
+                continue
+            }
+            if n == 42 {
+                pos += 2
+                while pos + 1 < flen {
+                    let mut c1: u8 = 0
+                    let mut c2: u8 = 0
+                    unsafe {
+                        c1 = ptr_read_u8(fbuf, pos)
+                        c2 = ptr_read_u8(fbuf, pos + 1)
+                    }
+                    pos += 1
+                    if c1 == 42 && c2 == 47 { pos += 1; break }
+                }
+                continue
+            }
+        }
+        // Skip string literals
+        if b == 34 {
+            pos += 1
+            while pos < flen {
+                let mut c: u8 = 0
+                unsafe { c = ptr_read_u8(fbuf, pos) }
+                if c == 92 { pos += 2; continue }
+                pos += 1
+                if c == 34 { break }
+            }
+            continue
+        }
+        // Match `include "..."` at word boundary
+        if b == 105 && pos + 8 < flen && slice_eq_cstr(fbuf, pos, 7, "include") {
+            let mut prev_ok = true
+            if pos > 0 {
+                let mut pb: u8 = 0
+                unsafe { pb = ptr_read_u8(fbuf, pos - 1) }
+                if lx_is_alnum(pb) { prev_ok = false }
+            }
+            let mut after: u8 = 0
+            unsafe { after = ptr_read_u8(fbuf, pos + 7) }
+            if prev_ok && (after == 32 || after == 9) {
+                let mut q = pos + 7
+                while q < flen {
+                    let mut qb: u8 = 0
+                    unsafe { qb = ptr_read_u8(fbuf, q) }
+                    if qb == 32 || qb == 9 { q += 1 } else { break }
+                }
+                let mut q0: u8 = 0
+                if q < flen { unsafe { q0 = ptr_read_u8(fbuf, q) } }
+                if q0 == 34 {
+                    let rs = q + 1
+                    let mut re = rs
+                    while re < flen {
+                        let mut rb: u8 = 0
+                        unsafe { rb = ptr_read_u8(fbuf, re) }
+                        if rb == 34 { break }
+                        re += 1
+                    }
+                    let rel_sid = pool_add_slice(cx, fbuf, rs, re - rs)
+                    let full_sid = pool_join_dir(cx, dir_sid, rel_sid)
+                    let icap = grow_cap_i64(incs_cap, incs_len, 1)
+                    incs = buf_grow_i64(incs, incs_len, incs_cap, 1)
+                    incs_cap = icap
+                    unsafe { ptr_write_u64(incs, incs_len, full_sid as u64) }
+                    incs_len += 1
+                    pos = re + 1
+                    continue
+                }
+            }
+        }
+        // Track `use std::` for bare-mode E0501
+        if b == 117 && pos + 8 < flen && slice_eq_cstr(fbuf, pos, 3, "use") {
+            let mut prev_ok = true
+            if pos > 0 {
+                let mut pb: u8 = 0
+                unsafe { pb = ptr_read_u8(fbuf, pos - 1) }
+                if lx_is_alnum(pb) { prev_ok = false }
+            }
+            if prev_ok {
+                let mut q = pos + 3
+                while q < flen {
+                    let mut qb: u8 = 0
+                    unsafe { qb = ptr_read_u8(fbuf, q) }
+                    if qb == 32 || qb == 9 { q += 1 } else { break }
+                }
+                if q + 5 <= flen && slice_eq_cstr(fbuf, q, 5, "std::") {
+                    cx.has_std_import = 1
+                }
+            }
+        }
+        pos += 1
+    }
+
+    // Load included files BEFORE appending this file's tokens
+    let mut k: i64 = 0
+    while k < incs_len {
+        let mut inc_sid: i64 = 0
+        unsafe { inc_sid = ptr_read_u64(incs, k) as i64 }
+        let ok = load_file_recursive(cx, inc_sid)
+        if !ok {
+            if incs_cap > 0 { unsafe { free_bytes(incs) } }
+            free_bytes(fbuf)
+            return false
+        }
+        k += 1
+    }
+    if incs_cap > 0 { unsafe { free_bytes(incs) } }
+
+    // Lex & parse this file directly into shared AST/symbol tables
+    lex_buffer(cx, fbuf, flen)
+    free_bytes(fbuf)
+    if cx.has_lifetime_err != 0 {
+        emit_err(cx, "E0401", cx.lifetime_line, cx.lifetime_col, "Manual lifetime annotations like `'a` are forbidden in FEF9")
+        cx.has_lifetime_err = 0
+    }
+    parse_program(cx)
+
+    // Pop active & mark loaded
+    cx.active_len -= 1
+    let lcap = grow_cap_i64(cx.loaded_cap, cx.loaded_len, 1)
+    cx.loaded_sids = buf_grow_i64(cx.loaded_sids, cx.loaded_len, cx.loaded_cap, 1)
+    cx.loaded_cap = lcap
+    unsafe { ptr_write_u64(cx.loaded_sids, cx.loaded_len, path_sid as u64) }
+    cx.loaded_len += 1
+    return true
+}

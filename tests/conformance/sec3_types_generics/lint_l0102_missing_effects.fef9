@@ -1,0 +1,9 @@
+// SPEC: 7.3
+// EXPECT: LINT L0102
+// MODE: managed
+// STAGE2: no
+module conf::l0102
+
+pub fn missing_eff() -> i64 {
+    return 1
+}

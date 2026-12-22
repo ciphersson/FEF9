@@ -1,0 +1,186 @@
+module std::http
+
+// FEF9 v0.7.0 HTTP/1.1 Client & Server + Native TLS HTTPS Client (WinHTTP / POSIX).
+
+pub struct HttpResponse {
+    pub status: i32,
+    pub body: String
+}
+
+fn find_bytes(hay: ptr, hay_len: i64, pat: ptr, pat_len: i64) -> i64
+    effects [no_alloc]
+{
+    if pat_len <= 0 || pat_len > hay_len { return -1 }
+    let lim = hay_len - pat_len
+    unsafe {
+        let mut i: i64 = 0
+        while i <= lim {
+            let mut matched = true
+            let mut j: i64 = 0
+            while j < pat_len {
+                if ptr_read_u8(hay, i + j) != ptr_read_u8(pat, j) {
+                    matched = false
+                    break
+                }
+                j += 1
+            }
+            if matched { return i }
+            i += 1
+        }
+    }
+    return -1
+}
+
+fn parse_http_status(raw: ptr, len: i64) -> i32
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    unsafe {
+        while i < len && ptr_read_u8(raw, i) != 32 {
+            i += 1
+        }
+        while i < len && ptr_read_u8(raw, i) == 32 {
+            i += 1
+        }
+        let mut code: i32 = 0
+        while i < len {
+            let b = ptr_read_u8(raw, i)
+            if b < 48 || b > 57 { break }
+            code = code * 10 + ((b - 48) as i32)
+            i += 1
+        }
+        return code
+    }
+}
+
+fn parse_http_response(raw_s: &String) -> HttpResponse
+    effects [alloc]
+{
+    let p = raw_s.data
+    let n = raw_s.len
+    let status = parse_http_status(p, n)
+    let sep = "\r\n\r\n"
+    let idx = find_bytes(p, n, sep, 4)
+    if idx < 0 {
+        return HttpResponse { status: status, body: String::new() }
+    }
+    let body_start = idx + 4
+    let body_len = n - body_start
+    if body_len <= 0 {
+        return HttpResponse { status: status, body: String::new() }
+    }
+    unsafe {
+        let bsl = str_slice_from_raw(ptr_add(p, body_start), body_len)
+        return HttpResponse { status: status, body: String::from(bsl) }
+    }
+}
+
+pub fn http_get(host: &str, port: i32, path: &str) -> Result<HttpResponse, i32>
+    effects [alloc, net]
+{
+    let h = String::from(host)
+    let fd = net_tcp_connect(h.as_cstr(), port)
+    if fd < 0 { return Err(1) }
+    let mut req = String::with_capacity(128)
+    req.push_str("GET ")
+    req.push_str(path)
+    req.push_str(" HTTP/1.1\r\nHost: ")
+    req.push_str(host)
+    req.push_str("\r\nConnection: close\r\n\r\n")
+    let _ = net_tcp_write(fd, req.data, req.len)
+    let mut raw = String::with_capacity(256)
+    let buf = alloc_bytes(4096)
+    unsafe {
+        loop {
+            let n = net_tcp_read(fd, buf, 4095)
+            if n <= 0 { break }
+            ptr_write_u8(buf, n, 0)
+            raw.push_str(str_slice_from_raw(buf, n))
+        }
+    }
+    free_bytes(buf)
+    let _ = net_tcp_close(fd)
+    return Ok(parse_http_response(&raw))
+}
+
+pub fn http_post(host: &str, port: i32, path: &str, body: &str) -> Result<HttpResponse, i32>
+    effects [alloc, net]
+{
+    let h = String::from(host)
+    let fd = net_tcp_connect(h.as_cstr(), port)
+    if fd < 0 { return Err(1) }
+    let mut req = String::with_capacity(192 + body.len)
+    req.push_str("POST ")
+    req.push_str(path)
+    req.push_str(" HTTP/1.1\r\nHost: ")
+    req.push_str(host)
+    req.push_str("\r\nContent-Length: ")
+    req.push_i64(body.len)
+    req.push_str("\r\nConnection: close\r\n\r\n")
+    req.push_str(body)
+    let _ = net_tcp_write(fd, req.data, req.len)
+    let mut raw = String::with_capacity(256)
+    let buf = alloc_bytes(4096)
+    unsafe {
+        loop {
+            let n = net_tcp_read(fd, buf, 4095)
+            if n <= 0 { break }
+            ptr_write_u8(buf, n, 0)
+            raw.push_str(str_slice_from_raw(buf, n))
+        }
+    }
+    free_bytes(buf)
+    let _ = net_tcp_close(fd)
+    return Ok(parse_http_response(&raw))
+}
+
+pub fn http_serve_once(listener_fd: i64, status: i32, resp_body: &str) -> Result<String, i32>
+    effects [alloc, net]
+{
+    let cfd = net_tcp_accept(listener_fd)
+    if cfd < 0 { return Err(1) }
+    let buf = alloc_bytes(8192)
+    let mut req_str = String::new()
+    unsafe {
+        let n = net_tcp_read(cfd, buf, 8191)
+        if n > 0 {
+            ptr_write_u8(buf, n, 0)
+            req_str.push_str(str_slice_from_raw(buf, n))
+        }
+    }
+    free_bytes(buf)
+    let mut resp = String::with_capacity(128 + resp_body.len)
+    resp.push_str("HTTP/1.1 ")
+    resp.push_i64(status as i64)
+    resp.push_str(" OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+    resp.push_i64(resp_body.len)
+    resp.push_str("\r\nConnection: close\r\n\r\n")
+    resp.push_str(resp_body)
+    let _ = net_tcp_write(cfd, resp.data, resp.len)
+    let _ = net_tcp_close(cfd)
+    return Ok(req_str)
+}
+
+pub fn https_get(host: &str, path: &str) -> Result<HttpResponse, i32>
+    effects [alloc, net]
+{
+    let h = String::from(host)
+    let p = String::from(path)
+    let mut status: i32 = 0
+    let mut body_len: i64 = 0
+    let raw = tls_https_get(h.as_cstr(), p.as_cstr(), &mut status, &mut body_len)
+    if ptr_to_u64(raw) == 0 {
+        return Err(1)
+    }
+    let mut body = String::new()
+    if body_len > 0 {
+        unsafe {
+            body = String::from(str_slice_from_raw(raw, body_len))
+        }
+    }
+    free_bytes(raw)
+    if status <= 0 {
+        return Err(2)
+    }
+    return Ok(HttpResponse { status: status, body: body })
+}

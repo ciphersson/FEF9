@@ -1,0 +1,17 @@
+// SPEC: 6.4
+// EXPECT: RUN_TRAP E0703
+// MODE: managed
+// STAGE2: no
+module conf::e0703
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    let p = alloc_uninit(16)
+    let mut b: u8 = 0
+    unsafe {
+        b = ptr_read_u8(p, 0)
+    }
+    free_bytes(p)
+    return b as i32
+}

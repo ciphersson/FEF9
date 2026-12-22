@@ -1,0 +1,148 @@
+module bench::nbody_ffi
+
+// Tier B FFI-assisted nbody: verifies the fixed variadic extern "C" printf
+// alongside extern "C" sqrt (both fixed in fef9c v0.5.0).
+
+extern "C" fn sqrt(x: f64) -> f64
+extern "C" fn printf(fmt: ptr, ...) -> i32
+
+pub fn main() -> i32
+    effects [ffi, io]
+{
+    let pi: f64 = 3.141592653589793
+    let solar_mass: f64 = 4.0 * pi * pi
+    let days_per_year: f64 = 365.24
+    let dt: f64 = 0.01
+
+    let mut x: f64[5] = [
+        0.0,
+        4.84143144246472090e+00,
+        8.34336671824457987e+00,
+        1.28943695621391310e+01,
+        1.53796971148509165e+01
+    ]
+    let mut y: f64[5] = [
+        0.0,
+        -1.16032004402742839e+00,
+        4.12479856412430479e+00,
+        -1.51111514016986312e+01,
+        -2.59193146099879641e+01
+    ]
+    let mut z: f64[5] = [
+        0.0,
+        -1.03622044471123109e-01,
+        -4.03523417114321381e-01,
+        -2.23307578892655734e-01,
+        1.79258772950371181e-01
+    ]
+    let mut vx: f64[5] = [
+        0.0,
+        1.66007664274403694e-03 * days_per_year,
+        -2.76742510726862411e-03 * days_per_year,
+        2.96460137564761618e-03 * days_per_year,
+        2.68067772490389322e-03 * days_per_year
+    ]
+    let mut vy: f64[5] = [
+        0.0,
+        7.69901118419740425e-03 * days_per_year,
+        4.99852801234917238e-03 * days_per_year,
+        2.37847173959480950e-03 * days_per_year,
+        1.62824170038242295e-03 * days_per_year
+    ]
+    let mut vz: f64[5] = [
+        0.0,
+        -6.90460016972063023e-05 * days_per_year,
+        2.30417297573763929e-05 * days_per_year,
+        -2.96589568540237556e-05 * days_per_year,
+        -9.51592254519715870e-05 * days_per_year
+    ]
+    let mass: f64[5] = [
+        solar_mass,
+        9.54791938424326609e-04 * solar_mass,
+        2.85885980666130812e-04 * solar_mass,
+        4.36624404335156298e-05 * solar_mass,
+        5.15138902046611451e-05 * solar_mass
+    ]
+
+    let mut px: f64 = 0.0
+    let mut py: f64 = 0.0
+    let mut pz: f64 = 0.0
+    for i in 0..5 {
+        px += vx[i] * mass[i]
+        py += vy[i] * mass[i]
+        pz += vz[i] * mass[i]
+    }
+    vx[0] = -px / solar_mass
+    vy[0] = -py / solar_mass
+    vz[0] = -pz / solar_mass
+
+    let mut e0: f64 = 0.0
+    for i in 0..5 {
+        let mi = mass[i]
+        e0 += 0.5 * mi * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        let mut j: i64 = i + 1
+        while j < 5 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            unsafe {
+                e0 -= (mi * mass[j]) / sqrt(dx * dx + dy * dy + dz * dz)
+            }
+            j += 1
+        }
+    }
+    unsafe {
+        printf("%.9f\n", e0)
+    }
+
+    for step in 0..5000000 {
+        for i in 0..5 {
+            let mut j: i64 = i + 1
+            while j < 5 {
+                let dx = x[i] - x[j]
+                let dy = y[i] - y[j]
+                let dz = z[i] - z[j]
+                let dsq = dx * dx + dy * dy + dz * dz
+                let mut dist: f64 = 0.0
+                unsafe {
+                    dist = sqrt(dsq)
+                }
+                let mag = dt / (dsq * dist)
+                let mi = mass[i]
+                let mj = mass[j]
+                vx[i] -= dx * mj * mag
+                vy[i] -= dy * mj * mag
+                vz[i] -= dz * mj * mag
+                vx[j] += dx * mi * mag
+                vy[j] += dy * mi * mag
+                vz[j] += dz * mi * mag
+                j += 1
+            }
+        }
+        for i in 0..5 {
+            x[i] += dt * vx[i]
+            y[i] += dt * vy[i]
+            z[i] += dt * vz[i]
+        }
+    }
+
+    let mut e1: f64 = 0.0
+    for i in 0..5 {
+        let mi = mass[i]
+        e1 += 0.5 * mi * (vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i])
+        let mut j: i64 = i + 1
+        while j < 5 {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            let dz = z[i] - z[j]
+            unsafe {
+                e1 -= (mi * mass[j]) / sqrt(dx * dx + dy * dy + dz * dz)
+            }
+            j += 1
+        }
+    }
+    unsafe {
+        printf("%.9f\n", e1)
+    }
+    return 0
+}

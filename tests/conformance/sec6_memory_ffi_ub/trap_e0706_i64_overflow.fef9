@@ -1,0 +1,14 @@
+// SPEC: 6.4
+// EXPECT: RUN_TRAP E0706
+// MODE: managed
+// STAGE2: yes
+module conf::e0706
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let big: i64 = 9223372036854775807
+    let one: i64 = 1
+    let r = big + one
+    return r as i32
+}

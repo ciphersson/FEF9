@@ -1,0 +1,13 @@
+// SPEC: 3.5
+// EXPECT: FAIL E0316
+// MODE: managed
+// STAGE2: no
+module conf::e0316
+
+mod neg_e0316_private_mod
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    return neg_e0316_private_mod::secret() as i32
+}

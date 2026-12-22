@@ -1,0 +1,11 @@
+// SPEC: 7.1
+// EXPECT: HELPER
+// MODE: managed
+// STAGE2: yes
+module conf::sec7_helper
+
+pub pure fn helper_mul(x: i64) -> i64
+    effects [no_alloc]
+{
+    return x * 6
+}

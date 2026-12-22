@@ -1,0 +1,14 @@
+module bench::http_json
+use std::net::http::{Request, Response}
+use std::json
+
+@json
+struct Payload { id: u64, value: f64, tag: String }
+
+pub async fn handle(req: Request) -> Result<Response, String>
+    effects [alloc, net]
+{
+    let mut data: Payload = req.parse_json()?
+    data.value = data.value * 2.0 + 1.0
+    return Ok(Response::json(data))
+}

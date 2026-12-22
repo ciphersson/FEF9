@@ -1,0 +1,11 @@
+// SPEC: 3.2
+// EXPECT: FAIL E0310
+// MODE: managed
+// STAGE2: no
+module conf::e0310
+
+pub fn f(a: f64[2, 3], b: f64[4, 2]) -> f64[2, 2]
+    effects [no_alloc]
+{
+    return a @ b
+}

@@ -1,0 +1,11 @@
+// SPEC: 3.5
+// EXPECT: HELPER
+// MODE: managed
+// STAGE2: no
+module conf::sec7_priv
+
+fn secret() -> i64
+    effects [no_alloc]
+{
+    return 99
+}

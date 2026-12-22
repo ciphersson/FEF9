@@ -1,0 +1,38 @@
+// SPEC: 4.3
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: no
+module conf::sec4_pos
+
+pub pure fn sq(x: i64) -> i64
+    effects [no_alloc]
+{
+    return x * x
+}
+
+pub async fn work(x: i64) -> i64
+    effects [no_alloc]
+{
+    let _y = YieldOnce::new().await
+    return sq(x)
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut f = work(7)
+    let p1 = f.poll()
+    let p2 = f.poll()
+    let mut ok: i64 = 0
+    if p1.is_pending() {
+        match p2 {
+            Ready(v) => { ok = v }
+            Pending => { ok = -1 }
+        }
+    }
+    let v2 = block_on(work(6))
+    if ok == 49 && v2 == 36 {
+        return 0
+    }
+    return 1
+}

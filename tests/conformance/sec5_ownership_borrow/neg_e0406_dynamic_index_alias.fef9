@@ -1,0 +1,20 @@
+// SPEC: 5.3
+// EXPECT: FAIL E0406
+// MODE: managed
+// STAGE2: no
+module conf::e0406
+
+pub fn swap2(a: &mut i64, b: &mut i64)
+    effects [no_alloc]
+{
+    let t = *a
+    *a = *b
+    *b = t
+}
+
+pub fn f(i: i64, j: i64)
+    effects [no_alloc]
+{
+    let mut arr: i64[4] = [1, 2, 3, 4]
+    swap2(&mut arr[i], &mut arr[j])
+}

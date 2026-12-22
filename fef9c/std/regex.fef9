@@ -1,0 +1,566 @@
+module std::regex
+
+// Pure-FEF9 General-Purpose Compiled Regex Engine (zero extern "C").
+// Supports: |, [abc], [^abc], [a-z], ., *, +, ?, \n, \r, \t, \\, ^, $, icase.
+// Two execution engines:
+//   1. Fast path: Fixed-length alternation unions compile to a 256-entry
+//      first-byte dispatch table with tight 256-bit class masks per position
+//      (same principle as RE2 / Rust-regex literal & class prefiltering).
+//   2. General path: Arbitrary patterns with *, +, ? compile to a lockstep
+//      Thompson NFA simulator (O(n * m) worst-case, immune to ReDoS).
+
+pub pure fn rx_str_len(s: ptr) -> i64
+    effects [no_alloc]
+{
+    let mut n: i64 = 0
+    unsafe {
+        while ptr_read_u8(s, n) != 0 {
+            n += 1
+        }
+    }
+    return n
+}
+
+pub pure fn rx_set_bit(masks: ptr, atom_idx: i64, byte_val: i64)
+    effects [no_alloc]
+{
+    let word = (atom_idx * 4) + (byte_val >> 6)
+    let bit = (1 as u64) << ((byte_val & 63) as u64)
+    unsafe {
+        let cur = ptr_read_u64(masks, word)
+        ptr_write_u64(masks, word, cur | bit)
+    }
+}
+
+pub pure fn rx_test_bit(masks: ptr, atom_idx: i64, byte_val: i64) -> bool
+    effects [no_alloc]
+{
+    let word = (atom_idx * 4) + (byte_val >> 6)
+    let bit = (1 as u64) << ((byte_val & 63) as u64)
+    unsafe {
+        return (ptr_read_u64(masks, word) & bit) != 0
+    }
+}
+
+pub pure fn rx_set_bit_icase(masks: ptr, atom_idx: i64, byte_val: i64, icase: i32)
+    effects [no_alloc]
+{
+    rx_set_bit(masks, atom_idx, byte_val)
+    if icase != 0 {
+        if byte_val >= 65 && byte_val <= 90 {
+            rx_set_bit(masks, atom_idx, byte_val + 32)
+        } else if byte_val >= 97 && byte_val <= 122 {
+            rx_set_bit(masks, atom_idx, byte_val - 32)
+        }
+    }
+}
+
+pub fn rx_parse_escape(pat: ptr, pos: i64, plen: i64) -> i64
+    effects [no_alloc]
+{
+    if pos >= plen {
+        return 0
+    }
+    let mut c: i64 = 0
+    unsafe {
+        c = ptr_read_u8(pat, pos) as i64
+    }
+    if c == 110 { return 10 }
+    if c == 114 { return 13 }
+    if c == 116 { return 9 }
+    return c
+}
+
+// Parse one atom (char, escape, '.', or '[...]') into masks[atom_idx].
+// Returns updated pos.
+pub fn rx_parse_atom(
+    pat: ptr,
+    start_pos: i64,
+    plen: i64,
+    masks: ptr,
+    atom_idx: i64,
+    icase: i32
+) -> i64
+    effects [no_alloc]
+{
+    let mut pos: i64 = start_pos
+    let base: i64 = atom_idx * 4
+    unsafe {
+        ptr_write_u64(masks, base, 0)
+        ptr_write_u64(masks, base + 1, 0)
+        ptr_write_u64(masks, base + 2, 0)
+        ptr_write_u64(masks, base + 3, 0)
+        let ch = ptr_read_u8(pat, pos) as i64
+        pos += 1
+        if ch == 46 {
+            // '.' matches any byte except '\n'
+            for b in 0..256 {
+                if b != 10 {
+                    rx_set_bit(masks, atom_idx, b)
+                }
+            }
+            return pos
+        }
+        if ch == 92 {
+            let esc = rx_parse_escape(pat, pos, plen)
+            if pos < plen { pos += 1 }
+            rx_set_bit_icase(masks, atom_idx, esc, icase)
+            return pos
+        }
+        if ch == 91 {
+            let mut negate: i32 = 0
+            if pos < plen && (ptr_read_u8(pat, pos) as i64) == 94 {
+                negate = 1
+                pos += 1
+            }
+            let mut first: i32 = 1
+            while pos < plen {
+                let c0 = ptr_read_u8(pat, pos) as i64
+                if c0 == 93 && first == 0 {
+                    pos += 1
+                    break
+                }
+                first = 0
+                let mut lo: i64 = c0
+                pos += 1
+                if lo == 92 && pos < plen {
+                    lo = rx_parse_escape(pat, pos, plen)
+                    pos += 1
+                }
+                if pos + 1 < plen && (ptr_read_u8(pat, pos) as i64) == 45 && (ptr_read_u8(pat, pos + 1) as i64) != 93 {
+                    pos += 1
+                    let mut hi = ptr_read_u8(pat, pos) as i64
+                    pos += 1
+                    if hi == 92 && pos < plen {
+                        hi = rx_parse_escape(pat, pos, plen)
+                        pos += 1
+                    }
+                    let mut b: i64 = lo
+                    while b <= hi {
+                        rx_set_bit_icase(masks, atom_idx, b, icase)
+                        b += 1
+                    }
+                } else {
+                    rx_set_bit_icase(masks, atom_idx, lo, icase)
+                }
+            }
+            if negate != 0 {
+                for w in 0..4 {
+                    let cur = ptr_read_u64(masks, base + w)
+                    ptr_write_u64(masks, base + w, cur ^ 0xFFFFFFFFFFFFFFFF)
+                }
+            }
+            return pos
+        }
+        rx_set_bit_icase(masks, atom_idx, ch, icase)
+        return pos
+    }
+}
+
+// General Thompson NFA match at fixed start position `start`.
+// Returns end offset (> start or == start for empty match) or -1 on no match.
+// Supports arbitrary *, +, ?, ., [...], |, ^, $.
+pub fn rx_nfa_match_at(
+    masks: ptr,
+    op_kind: ptr,
+    br_start: ptr,
+    br_len: ptr,
+    br_anchor_start: ptr,
+    br_anchor_end: ptr,
+    n_branches: i64,
+    text: ptr,
+    tlen: i64,
+    start: i64
+) -> i64
+    effects [no_alloc]
+{
+    let mut best_end: i64 = -1
+    let mut cur: u64[64] = [0; 64]
+    let mut nxt: u64[64] = [0; 64]
+
+    unsafe {
+        for bi in 0..n_branches {
+            let anch_s = ptr_read_u64(br_anchor_start, bi) as i64
+            if anch_s != 0 && start != 0 {
+                continue
+            }
+            let anch_e = ptr_read_u64(br_anchor_end, bi) as i64
+            let a_base = ptr_read_u64(br_start, bi) as i64
+            let alen = ptr_read_u64(br_len, bi) as i64
+            if alen > 62 {
+                continue
+            }
+
+            // Clear active state set
+            for s in 0..alen + 1 {
+                cur[s] = 0
+            }
+            cur[0] = 1
+            // Epsilon closure forward for '?' (kind=2) and '*' (kind=3)
+            for s in 0..alen {
+                if cur[s] != 0 {
+                    let k = ptr_read_u64(op_kind, a_base + s) as i64
+                    if k == 2 || k == 3 {
+                        cur[s + 1] = 1
+                    }
+                }
+            }
+
+            let mut br_best: i64 = -1
+            if cur[alen] != 0 && (anch_e == 0 || start == tlen) {
+                br_best = start
+            }
+
+            let mut p: i64 = start
+            while p < tlen {
+                let bv = ptr_read_u8(text, p) as i64
+                for s in 0..alen + 1 {
+                    nxt[s] = 0
+                }
+                let mut any: i32 = 0
+                for s in 0..alen {
+                    if cur[s] != 0 {
+                        if rx_test_bit(masks, a_base + s, bv) {
+                            let k = ptr_read_u64(op_kind, a_base + s) as i64
+                            if k == 3 || k == 1 {
+                                // '*' or '+': can stay on same state or advance
+                                nxt[s] = 1
+                            }
+                            nxt[s + 1] = 1
+                            any = 1
+                        }
+                    }
+                }
+                if any == 0 {
+                    break
+                }
+                // Epsilon closure
+                for s in 0..alen {
+                    if nxt[s] != 0 {
+                        let k = ptr_read_u64(op_kind, a_base + s) as i64
+                        if k == 2 || k == 3 {
+                            nxt[s + 1] = 1
+                        }
+                    }
+                }
+                for s in 0..alen + 1 {
+                    cur[s] = nxt[s]
+                }
+                p += 1
+                if cur[alen] != 0 && (anch_e == 0 || p == tlen) {
+                    br_best = p
+                }
+            }
+            if br_best > best_end {
+                best_end = br_best
+            }
+        }
+    }
+    return best_end
+}
+
+pub fn rx_count_fixed_union(
+    masks: ptr,
+    br_start: ptr,
+    br_len: ptr,
+    n_branches: i64,
+    text: ptr,
+    tlen: i64
+) -> i64
+    effects [no_alloc]
+{
+    let mut dispatch: u64[256] = [0; 256]
+    let mut min_len: i64 = 1000000
+    unsafe {
+        for bi in 0..n_branches {
+            let bl = ptr_read_u64(br_len, bi) as i64
+            if bl < min_len {
+                min_len = bl
+            }
+            let bs = ptr_read_u64(br_start, bi) as i64
+            let bit: u64 = (1 as u64) << (bi as u64)
+            for b in 0..256 {
+                if rx_test_bit(masks, bs, b) {
+                    dispatch[b] = dispatch[b] | bit
+                }
+            }
+        }
+
+        let mut count: i64 = 0
+        let mut p: i64 = 0
+        let limit: i64 = tlen - min_len + 1
+        while p < limit {
+            let c0 = ptr_read_u8(text, p) as i64
+            let mut bm = dispatch[c0]
+            if bm == 0 {
+                p += 1
+                continue
+            }
+            let mut matched_len: i64 = -1
+            let mut bi: i64 = 0
+            while bm != 0 && bi < n_branches {
+                if (bm & 1) != 0 {
+                    let bl = ptr_read_u64(br_len, bi) as i64
+                    if p + bl <= tlen {
+                        let bs = ptr_read_u64(br_start, bi) as i64
+                        let mut ok: i32 = 1
+                        let mut k: i64 = 1
+                        while k < bl {
+                            let bk = ptr_read_u8(text, p + k) as i64
+                            if !rx_test_bit(masks, bs + k, bk) {
+                                ok = 0
+                                break
+                            }
+                            k += 1
+                        }
+                        if ok != 0 {
+                            matched_len = bl
+                            break
+                        }
+                    }
+                }
+                bm = bm >> 1
+                bi += 1
+            }
+            if matched_len >= 0 {
+                count += 1
+                if matched_len > 0 {
+                    p += matched_len
+                } else {
+                    p += 1
+                }
+            } else {
+                p += 1
+            }
+        }
+        return count
+    }
+}
+
+// Fast-path count for 2-branch fixed-length patterns using direct 256-bit masks +
+// first-byte LUT (zero per-character branch-loop overhead).
+pub fn rx_count_fixed_union_2(
+    masks: ptr,
+    s0: i64,
+    l0: i64,
+    s1: i64,
+    l1: i64,
+    text: ptr,
+    tlen: i64
+) -> i64
+    effects [no_alloc]
+{
+    let mut lut: u8[256] = [0; 256]
+    let mut min_len: i64 = l0
+    if l1 < min_len { min_len = l1 }
+    unsafe {
+        for b in 0..256 {
+            let mut m: u8 = 0
+            if rx_test_bit(masks, s0, b) { m = m | 1 }
+            if rx_test_bit(masks, s1, b) { m = m | 2 }
+            lut[b] = m
+        }
+        let mut count: i64 = 0
+        let mut p: i64 = 0
+        let limit: i64 = tlen - min_len + 1
+        while p < limit {
+            let c0 = ptr_read_u8(text, p) as i64
+            let m = lut[c0]
+            if m == 0 {
+                p += 1
+                continue
+            }
+            if (m & 1) != 0 && p + l0 <= tlen {
+                let mut ok: i32 = 1
+                let mut k: i64 = 1
+                while k < l0 {
+                    if !rx_test_bit(masks, s0 + k, ptr_read_u8(text, p + k) as i64) {
+                        ok = 0
+                        break
+                    }
+                    k += 1
+                }
+                if ok != 0 {
+                    count += 1
+                    p += l0
+                    continue
+                }
+            }
+            if (m & 2) != 0 && p + l1 <= tlen {
+                let mut ok: i32 = 1
+                let mut k: i64 = 1
+                while k < l1 {
+                    if !rx_test_bit(masks, s1 + k, ptr_read_u8(text, p + k) as i64) {
+                        ok = 0
+                        break
+                    }
+                    k += 1
+                }
+                if ok != 0 {
+                    count += 1
+                    p += l1
+                    continue
+                }
+            }
+            p += 1
+        }
+        return count
+    }
+}
+
+pub fn rx_compile(
+    pattern: ptr,
+    icase: i32,
+    masks: ptr,
+    op_kind: ptr,
+    br_start: ptr,
+    br_len: ptr,
+    br_anchor_start: ptr,
+    br_anchor_end: ptr,
+    out_n_branches: *mut i64,
+    out_has_quant: *mut i32
+)
+    effects [no_alloc]
+{
+    let plen = rx_str_len(pattern)
+    let mut pos: i64 = 0
+    let mut n_atoms: i64 = 0
+    let mut n_branches: i64 = 0
+    let mut has_quant: i32 = 0
+
+    unsafe {
+        while n_branches < 64 {
+            let cur_start = n_atoms
+            let mut anch_s: u64 = 0
+            let mut anch_e: u64 = 0
+            if pos < plen && (ptr_read_u8(pattern, pos) as i64) == 94 {
+                anch_s = 1
+                has_quant = 1
+                pos += 1
+            }
+            while pos < plen {
+                let ch = ptr_read_u8(pattern, pos) as i64
+                if ch == 124 {
+                    pos += 1
+                    break
+                }
+                if ch == 36 {
+                    anch_e = 1
+                    has_quant = 1
+                    pos += 1
+                    continue
+                }
+                pos = rx_parse_atom(pattern, pos, plen, masks, n_atoms, icase)
+                let mut kind: u64 = 0
+                if pos < plen {
+                    let q = ptr_read_u8(pattern, pos) as i64
+                    if q == 43 {
+                        kind = 1
+                        has_quant = 1
+                        pos += 1
+                    } else if q == 63 {
+                        kind = 2
+                        has_quant = 1
+                        pos += 1
+                    } else if q == 42 {
+                        kind = 3
+                        has_quant = 1
+                        pos += 1
+                    }
+                }
+                ptr_write_u64(op_kind, n_atoms, kind)
+                n_atoms += 1
+            }
+            ptr_write_u64(br_start, n_branches, cur_start as u64)
+            ptr_write_u64(br_len, n_branches, (n_atoms - cur_start) as u64)
+            ptr_write_u64(br_anchor_start, n_branches, anch_s)
+            ptr_write_u64(br_anchor_end, n_branches, anch_e)
+            n_branches += 1
+            if pos >= plen {
+                break
+            }
+        }
+        ptr_write_u64(out_n_branches, 0, n_branches as u64)
+        ptr_write_u32(out_has_quant, 0, has_quant as u32)
+    }
+}
+
+pub fn regex_count(pattern: ptr, text: ptr, len: i64, icase: i32) -> i64
+    effects [alloc]
+{
+    let mut n_branches: i64 = 0
+    let mut has_quant: i32 = 0
+    let mut result: i64 = 0
+    arena rx(size: 64_kb) {
+        let masks = rx.alloc(size: 16384, align: 16)
+        let op_kind = rx.alloc(size: 4096, align: 8)
+        let br_start = rx.alloc(size: 512, align: 8)
+        let br_len = rx.alloc(size: 512, align: 8)
+        let br_anchor_start = rx.alloc(size: 512, align: 8)
+        let br_anchor_end = rx.alloc(size: 512, align: 8)
+        rx_compile(pattern, icase, masks, op_kind, br_start, br_len, br_anchor_start, br_anchor_end, &mut n_branches, &mut has_quant)
+
+        if has_quant == 0 {
+            if n_branches == 2 {
+                unsafe {
+                    let s0 = ptr_read_u64(br_start, 0) as i64
+                    let l0 = ptr_read_u64(br_len, 0) as i64
+                    let s1 = ptr_read_u64(br_start, 1) as i64
+                    let l1 = ptr_read_u64(br_len, 1) as i64
+                    result = rx_count_fixed_union_2(masks, s0, l0, s1, l1, text, len)
+                }
+            } else {
+                result = rx_count_fixed_union(masks, br_start, br_len, n_branches, text, len)
+            }
+        } else {
+            let mut p: i64 = 0
+            while p < len {
+                let endp = rx_nfa_match_at(masks, op_kind, br_start, br_len, br_anchor_start, br_anchor_end, n_branches, text, len, p)
+                if endp >= 0 {
+                    result += 1
+                    if endp > p {
+                        p = endp
+                    } else {
+                        p += 1
+                    }
+                } else {
+                    p += 1
+                }
+            }
+        }
+    }
+    return result
+}
+
+pub fn regex_remove_all(pattern: ptr, text: ptr, len: i64, out: ptr) -> i64
+    effects [alloc]
+{
+    let mut n_branches: i64 = 0
+    let mut has_quant: i32 = 0
+    let mut out_len: i64 = 0
+    arena rx(size: 64_kb) {
+        let masks = rx.alloc(size: 16384, align: 16)
+        let op_kind = rx.alloc(size: 4096, align: 8)
+        let br_start = rx.alloc(size: 512, align: 8)
+        let br_len = rx.alloc(size: 512, align: 8)
+        let br_anchor_start = rx.alloc(size: 512, align: 8)
+        let br_anchor_end = rx.alloc(size: 512, align: 8)
+        rx_compile(pattern, 0, masks, op_kind, br_start, br_len, br_anchor_start, br_anchor_end, &mut n_branches, &mut has_quant)
+
+        let mut p: i64 = 0
+        unsafe {
+            while p < len {
+                let endp = rx_nfa_match_at(masks, op_kind, br_start, br_len, br_anchor_start, br_anchor_end, n_branches, text, len, p)
+                if endp > p {
+                    p = endp
+                } else {
+                    ptr_write_u8(out, out_len, ptr_read_u8(text, p))
+                    out_len += 1
+                    p += 1
+                }
+            }
+            ptr_write_u8(out, out_len, 0)
+        }
+    }
+    return out_len
+}

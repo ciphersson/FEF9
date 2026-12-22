@@ -1,0 +1,68 @@
+module bench::correctness_traps_v06
+
+// Idiomatic FEF9 v0.6.0 correctness_traps using String, Drop, Option, std::utf8, and std::sort.
+// Zero manual free_bytes() calls.
+
+use std::utf8
+use std::sort
+
+pub fn make_path(dir: ptr, name: &str) -> String
+    effects [alloc]
+{
+    let mut p = String::from_cstr(dir)
+    p.push_str("\\")
+    p.push_str(name)
+    return p
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io]
+{
+    let mut dir: ptr = "inputs"
+    if argc >= 2 {
+        unsafe { dir = argv[1] }
+    }
+
+    let mut ovf_flag: i32 = 0
+    let ovf = checked_add_i64(9223372036854775807, 1, &mut ovf_flag)
+    print_str("overflow=")
+    print_i64(ovf)
+    print_str("overflow_detected=")
+    print_i64(ovf_flag as i64)
+
+    let empty_path = make_path(dir, "empty.txt")
+    let mut empty_sz: i64 = -1
+    let ebuf = file_read_all(empty_path.as_cstr(), &mut empty_sz)
+    print_str("empty_bytes=")
+    print_i64(empty_sz)
+    if ptr_to_u64(ebuf) != 0 { free_bytes(ebuf) }
+
+    let utf8_path = make_path(dir, "utf8_sample.txt")
+    let mut n: i64 = 0
+    let ubuf = file_read_all(utf8_path.as_cstr(), &mut n)
+    if ptr_to_u64(ubuf) != 0 {
+        let mut b3: u8 = 0
+        unsafe { b3 = ptr_read_u8(ubuf, 3) }
+        print_str("utf8_bytes=")
+        print_i64(n)
+        print_str("utf8_codepoints=")
+        print_i64(utf8_char_count(ubuf, n))
+        print_str("utf8_idx3_codepoint=")
+        print_hex(utf8_char_at(ubuf, n, 3) as u64)
+        print_str("utf8_idx3_byte=")
+        print_hex(b3 as u64)
+        print_str("utf8_valid=")
+        print_i64(utf8_is_valid(ubuf, n) as i64)
+        free_bytes(ubuf)
+    }
+
+    let mut words: ptr[5] = ["Banana", "apple", "Cherry", "apricot", "APPLE"]
+    unsafe { sort_cstrs(&mut words[0], 5) }
+    print_str("sorted=")
+    for i in 0..5 {
+        if i > 0 { print_str(",") }
+        print_str(words[i])
+    }
+    println_str("")
+    return 0
+}

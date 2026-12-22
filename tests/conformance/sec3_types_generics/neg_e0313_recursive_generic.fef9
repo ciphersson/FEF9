@@ -1,0 +1,16 @@
+// SPEC: 3.3
+// EXPECT: FAIL E0313
+// MODE: managed
+// STAGE2: no
+module conf::e0313
+
+struct LoopBox<T> {
+    inner: Box<LoopBox<LoopBox<T>>>
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    let b: LoopBox<i64> = LoopBox::<i64> { inner: Box::<LoopBox<LoopBox<i64>>>::new() }
+    return 0
+}

@@ -1,0 +1,15 @@
+// SPEC: 6.2
+// EXPECT: FAIL E0902
+// MODE: managed
+// STAGE2: yes
+module conf::e0902
+
+extern "C" fn puts(s: ptr) -> i32
+
+pub fn f()
+    effects [no_alloc]
+{
+    unsafe {
+        let _ = puts("no ffi effect")
+    }
+}

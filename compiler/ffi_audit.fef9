@@ -1,0 +1,162 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: FFI & Unsafe Boundary Auditor
+// Enforces E0901 (raw ptr / MMIO / extern inside unsafe) and E0902 (ffi eff).
+// ============================================================================
+
+pub fn ffi_is_unsafe_builtin(cx: &Compiler, sid: i64) -> bool
+    effects [no_alloc]
+{
+    return pool_eq_cstr(cx, sid, "ptr_read_u8")
+        || pool_eq_cstr(cx, sid, "ptr_write_u8")
+        || pool_eq_cstr(cx, sid, "ptr_read_u32")
+        || pool_eq_cstr(cx, sid, "ptr_write_u32")
+        || pool_eq_cstr(cx, sid, "ptr_read_u64")
+        || pool_eq_cstr(cx, sid, "ptr_write_u64")
+        || pool_eq_cstr(cx, sid, "ptr_read_f64")
+        || pool_eq_cstr(cx, sid, "ptr_write_f64")
+        || pool_eq_cstr(cx, sid, "memcpy_bytes")
+        || pool_eq_cstr(cx, sid, "memcmp_bytes")
+        || pool_eq_cstr(cx, sid, "mmio_read32")
+        || pool_eq_cstr(cx, sid, "mmio_write32")
+        || pool_eq_cstr(cx, sid, "mmio_read8")
+        || pool_eq_cstr(cx, sid, "mmio_write8")
+        || pool_eq_cstr(cx, sid, "wfe")
+}
+
+pub fn ffi_expr(cx: &mut Compiler, id: i64)
+    effects [io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let ln = nd_get(cx, id, 1)
+    let cl = nd_get(cx, id, 2)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_UNARY {
+        if a == TK_STAR && cx.cur_unsafe_depth == 0 {
+            let it = nd_get(cx, b, 7)
+            if ty_is_ptr(it) && it < TY_REF_BASE && !ty_is_struct_ref(it) {
+                emit_err(cx, "E0901", ln, cl, "Raw pointer dereference requires an `unsafe` block")
+            }
+        }
+        ffi_expr(cx, b)
+        return
+    }
+    if kind == NK_CAST { ffi_expr(cx, a); return }
+    if kind == NK_BIN { ffi_expr(cx, b); ffi_expr(cx, c); return }
+    if kind == NK_CALL {
+        let mut k: i64 = 0
+        while k < c { ffi_expr(cx, kid_get(cx, b + k)); k += 1 }
+        if ffi_is_unsafe_builtin(cx, a) {
+            if cx.cur_unsafe_depth == 0 {
+                emit_err_name(cx, "E0901", ln, cl, "Unsafe builtin must be inside `unsafe { ... }`:", a)
+            }
+            return
+        }
+        let fi = find_fn(cx, a)
+        if fi >= 0 && fn_get(cx, fi, 6) != 0 {
+            if cx.cur_unsafe_depth == 0 {
+                emit_err_name(cx, "E0901", ln, cl, "extern \"C\" call must be inside `unsafe { ... }`:", a)
+            }
+            if (cx.cur_eff_mask & EFF_FFI) == 0 {
+                emit_err_name(cx, "E0902", ln, cl, "extern \"C\" call requires `effects [ffi]`:", a)
+            }
+        }
+        return
+    }
+    if kind == NK_METHOD {
+        ffi_expr(cx, a)
+        let mut k: i64 = 0
+        while k < d { ffi_expr(cx, kid_get(cx, c + k)); k += 1 }
+        return
+    }
+    if kind == NK_FIELD { ffi_expr(cx, a); return }
+    if kind == NK_INDEX {
+        let bt = nd_get(cx, a, 7)
+        if ty_is_ptr(bt) && cx.cur_unsafe_depth == 0 {
+            emit_err(cx, "E0901", ln, cl, "Raw pointer indexing requires an `unsafe` block")
+        }
+        ffi_expr(cx, a)
+        ffi_expr(cx, b)
+        return
+    }
+    if kind == NK_STRUCT_INIT {
+        let mut k: i64 = 0
+        while k < c { ffi_expr(cx, kid_get(cx, b + k * 2 + 1)); k += 1 }
+        return
+    }
+    if kind == NK_ARR_REPEAT { ffi_expr(cx, a); return }
+    if kind == NK_ARR_LIT {
+        let mut k: i64 = 0
+        while k < b { ffi_expr(cx, kid_get(cx, a + k)); k += 1 }
+        return
+    }
+}
+
+pub fn ffi_stmt(cx: &mut Compiler, id: i64)
+    effects [io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_BLOCK {
+        let was_unsafe = cx.cur_unsafe_depth
+        if c != 0 { cx.cur_unsafe_depth += 1 }
+        let mut k: i64 = 0
+        while k < b { ffi_stmt(cx, kid_get(cx, a + k)); k += 1 }
+        cx.cur_unsafe_depth = was_unsafe
+        return
+    }
+    if kind == NK_LET {
+        if d >= 0 { ffi_expr(cx, d) }
+        return
+    }
+    if kind == NK_ASSIGN {
+        ffi_expr(cx, a)
+        ffi_expr(cx, b)
+        return
+    }
+    if kind == NK_IF {
+        ffi_expr(cx, a)
+        ffi_stmt(cx, b)
+        if c >= 0 { ffi_stmt(cx, c) }
+        return
+    }
+    if kind == NK_WHILE {
+        ffi_expr(cx, a)
+        ffi_stmt(cx, b)
+        return
+    }
+    if kind == NK_FOR {
+        ffi_expr(cx, b)
+        ffi_expr(cx, c)
+        ffi_stmt(cx, d)
+        return
+    }
+    if kind == NK_LOOP { ffi_stmt(cx, a); return }
+    if kind == NK_RETURN { if a >= 0 { ffi_expr(cx, a) }; return }
+    if kind == NK_EXPR_STMT { ffi_expr(cx, a); return }
+}
+
+pub fn ffi_audit_program(cx: &mut Compiler)
+    effects [io]
+{
+    let n = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        if fn_get(cx, i, 6) != 0 { i += 1; continue }
+        cx.cur_unsafe_depth = 0
+        cx.cur_eff_mask = fn_get(cx, i, 4)
+        ffi_stmt(cx, fn_get(cx, i, 8))
+        i += 1
+    }
+}

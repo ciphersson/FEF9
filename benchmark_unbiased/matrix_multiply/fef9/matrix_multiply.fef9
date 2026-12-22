@@ -1,0 +1,93 @@
+module bench::matrix_multiply
+
+// Tier A equal-algorithm matrix_multiply: 100% pure FEF9 (zero extern "C").
+// Uses explicit i-k-j loop in user code (no matmul_f64 intrinsic) with k-unroll-by-4
+// to reduce C[i, j] memory traffic 4x while keeping the inner j loop stride-1 vectorizable.
+
+const N: i64 = 1024
+
+pub pure fn matmul_ikj(a: ptr, b: ptr, c: ptr, n: i64)
+    effects [no_alloc]
+{
+    unsafe {
+        for i in 0..n {
+            let i_off = i * n
+            let mut k: i64 = 0
+            while k + 3 < n {
+                let a0 = ptr_read_f64(a, i_off + k)
+                let a1 = ptr_read_f64(a, i_off + k + 1)
+                let a2 = ptr_read_f64(a, i_off + k + 2)
+                let a3 = ptr_read_f64(a, i_off + k + 3)
+                let k0 = k * n
+                let k1 = (k + 1) * n
+                let k2 = (k + 2) * n
+                let k3 = (k + 3) * n
+                for j in 0..n {
+                    let s0 = ptr_read_f64(c, i_off + j) + a0 * ptr_read_f64(b, k0 + j)
+                    let s1 = s0 + a1 * ptr_read_f64(b, k1 + j)
+                    let s2 = s1 + a2 * ptr_read_f64(b, k2 + j)
+                    let s3 = s2 + a3 * ptr_read_f64(b, k3 + j)
+                    ptr_write_f64(c, i_off + j, s3)
+                }
+                k += 4
+            }
+            while k < n {
+                let a_ik = ptr_read_f64(a, i_off + k)
+                let k_off = k * n
+                for j in 0..n {
+                    let prev = ptr_read_f64(c, i_off + j)
+                    let bv = ptr_read_f64(b, k_off + j)
+                    ptr_write_f64(c, i_off + j, prev + a_ik * bv)
+                }
+                k += 1
+            }
+        }
+    }
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let total: i64 = N * N
+    let bytes: i64 = total * 8
+    let a = alloc_uninit(bytes)
+    let b = alloc_uninit(bytes)
+    let c = alloc_bytes(bytes)
+
+    unsafe {
+        for i in 0..N {
+            let row = i * N
+            for j in 0..N {
+                let av = ((i * 131 + j * 17) % 100) as f64 * 0.01
+                let bv = ((i * 19 + j * 97) % 100) as f64 * 0.01
+                ptr_write_f64(a, row + j, av)
+                ptr_write_f64(b, row + j, bv)
+            }
+        }
+    }
+
+    matmul_ikj(a, b, c, N)
+
+    let mut diag_sum: f64 = 0.0
+    let mut c00: f64 = 0.0
+    let mut clast: f64 = 0.0
+    unsafe {
+        for i in 0..N {
+            diag_sum += ptr_read_f64(c, i * N + i)
+        }
+        c00 = ptr_read_f64(c, 0)
+        clast = ptr_read_f64(c, (N - 1) * N + (N - 1))
+    }
+
+    print_str("diag_sum_scaled=")
+    print_i64((diag_sum * 1000.0) as i64)
+    print_str("c00_scaled=")
+    print_i64((c00 * 1000.0) as i64)
+    print_str("clast_scaled=")
+    print_i64((clast * 1000.0) as i64)
+
+    free_bytes(a)
+    free_bytes(b)
+    free_bytes(c)
+    return 0
+}

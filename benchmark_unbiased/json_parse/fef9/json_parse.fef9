@@ -1,0 +1,261 @@
+module bench::json_parse
+
+// Tier B json_parse: 100% pure FEF9 (zero extern "C").
+// Uses native file_read_all() and direct pointer/pos register passing
+// with inline whitespace skipping for zero-overhead structural parsing.
+
+struct JsonState {
+    buf: ptr,
+    len: i64,
+    pos: i64,
+    record_count: i64,
+    amount_sum: i64,
+    ok: i32
+}
+
+pub fn parse_json_array(st: *mut JsonState)
+    effects [no_alloc]
+{
+    let buf: ptr = st.buf
+    let len: i64 = st.len
+    let mut p: i64 = 0
+    let mut rec_count: i64 = 0
+    let mut total_sum: i64 = 0
+
+    unsafe {
+        while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+        if p >= len || ptr_read_u8(buf, p) != 91 {
+            st.ok = 0
+            return
+        }
+        p += 1
+        while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+        if p < len && ptr_read_u8(buf, p) == 93 {
+            st.record_count = 0
+            st.amount_sum = 0
+            return
+        }
+        loop {
+            while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+            if p >= len { st.ok = 0; return }
+            rec_count += 1
+            p = parse_any(buf, len, p, 1, 0, 0, 0, &mut total_sum)
+            if p < 0 { st.ok = 0; return }
+            while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+            if p >= len { st.ok = 0; return }
+            let sep = ptr_read_u8(buf, p)
+            if sep == 44 {
+                p += 1
+                continue
+            }
+            if sep == 93 {
+                st.record_count = rec_count
+                st.amount_sum = total_sum
+                return
+            }
+            st.ok = 0
+            return
+        }
+    }
+}
+
+pub fn parse_any(
+    buf: ptr,
+    len: i64,
+    start_p: i64,
+    depth: i64,
+    in_meta: i32,
+    in_nested: i32,
+    key_code: i64,
+    sum_out: *mut i64
+) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = start_p
+    unsafe {
+        while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+        if p >= len { return -1 }
+        let c = ptr_read_u8(buf, p)
+        if c == 123 {
+            p += 1
+            while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+            if p < len && ptr_read_u8(buf, p) == 125 { return p + 1 }
+            loop {
+                while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+                if p >= len || ptr_read_u8(buf, p) != 34 { return -1 }
+                p += 1
+                let ks = p
+                while p < len {
+                    let sc = ptr_read_u8(buf, p)
+                    p += 1
+                    if sc == 34 { break }
+                    if sc == 92 {
+                        if p >= len { return -1 }
+                        if ptr_read_u8(buf, p) == 117 { p += 5 } else { p += 1 }
+                    }
+                }
+                let kl = (p - 1) - ks
+                let mut kc: i64 = 0
+                if kl == 4 && ptr_read_u8(buf, ks) == 109 && ptr_read_u8(buf, ks + 1) == 101 && ptr_read_u8(buf, ks + 2) == 116 && ptr_read_u8(buf, ks + 3) == 97 {
+                    kc = 1
+                } else if kl == 6 {
+                    let k0 = ptr_read_u8(buf, ks)
+                    if k0 == 110 && ptr_read_u8(buf, ks + 1) == 101 && ptr_read_u8(buf, ks + 2) == 115 && ptr_read_u8(buf, ks + 3) == 116 && ptr_read_u8(buf, ks + 4) == 101 && ptr_read_u8(buf, ks + 5) == 100 {
+                        kc = 2
+                    } else if k0 == 97 && ptr_read_u8(buf, ks + 1) == 109 && ptr_read_u8(buf, ks + 2) == 111 && ptr_read_u8(buf, ks + 3) == 117 && ptr_read_u8(buf, ks + 4) == 110 && ptr_read_u8(buf, ks + 5) == 116 {
+                        kc = 3
+                    }
+                }
+                while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+                if p >= len || ptr_read_u8(buf, p) != 58 { return -1 }
+                p += 1
+                let mut cm: i32 = 0
+                if (depth == 1 && kc == 1) || (depth >= 2 && in_meta == 1) { cm = 1 }
+                let mut cn: i32 = 0
+                if (depth == 2 && in_meta == 1 && kc == 2) || (depth >= 3 && in_nested == 1) { cn = 1 }
+                p = parse_any(buf, len, p, depth + 1, cm, cn, kc, sum_out)
+                if p < 0 { return -1 }
+                while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+                if p >= len { return -1 }
+                let sep = ptr_read_u8(buf, p)
+                if sep == 44 {
+                    p += 1
+                    continue
+                }
+                if sep == 125 {
+                    return p + 1
+                }
+                return -1
+            }
+        }
+        if c == 91 {
+            p += 1
+            while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+            if p < len && ptr_read_u8(buf, p) == 93 { return p + 1 }
+            loop {
+                p = parse_any(buf, len, p, depth + 1, 0, 0, 0, sum_out)
+                if p < 0 { return -1 }
+                while p < len && ptr_read_u8(buf, p) <= 32 { p += 1 }
+                if p >= len { return -1 }
+                let sep = ptr_read_u8(buf, p)
+                if sep == 44 {
+                    p += 1
+                    continue
+                }
+                if sep == 93 {
+                    return p + 1
+                }
+                return -1
+            }
+        }
+        if c == 34 {
+            p += 1
+            while p < len {
+                let sc = ptr_read_u8(buf, p)
+                p += 1
+                if sc == 34 { return p }
+                if sc == 92 {
+                    if p >= len { return -1 }
+                    if ptr_read_u8(buf, p) == 117 { p += 5 } else { p += 1 }
+                }
+            }
+            return -1
+        }
+        if c == 116 {
+            if p + 4 <= len && ptr_read_u8(buf, p + 1) == 114 && ptr_read_u8(buf, p + 2) == 117 && ptr_read_u8(buf, p + 3) == 101 {
+                return p + 4
+            }
+            return -1
+        }
+        if c == 102 {
+            if p + 5 <= len && ptr_read_u8(buf, p + 1) == 97 && ptr_read_u8(buf, p + 2) == 108 && ptr_read_u8(buf, p + 3) == 115 && ptr_read_u8(buf, p + 4) == 101 {
+                return p + 5
+            }
+            return -1
+        }
+        if c == 110 {
+            if p + 4 <= len && ptr_read_u8(buf, p + 1) == 117 && ptr_read_u8(buf, p + 2) == 108 && ptr_read_u8(buf, p + 3) == 108 {
+                return p + 4
+            }
+            return -1
+        }
+        if c == 45 || (c >= 48 && c <= 57) {
+            let mut neg: i32 = 0
+            let mut v: i64 = 0
+            let mut is_int: i32 = 1
+            if c == 45 {
+                neg = 1
+                p += 1
+            }
+            while p < len {
+                let d = ptr_read_u8(buf, p)
+                if d >= 48 && d <= 57 {
+                    v = v * 10 + ((d - 48) as i64)
+                    p += 1
+                } else {
+                    break
+                }
+            }
+            if p < len && ptr_read_u8(buf, p) == 46 {
+                is_int = 0
+                p += 1
+                while p < len && ptr_read_u8(buf, p) >= 48 && ptr_read_u8(buf, p) <= 57 { p += 1 }
+            }
+            if p < len {
+                let e = ptr_read_u8(buf, p)
+                if e == 101 || e == 69 {
+                    is_int = 0
+                    p += 1
+                    if p < len && (ptr_read_u8(buf, p) == 43 || ptr_read_u8(buf, p) == 45) { p += 1 }
+                    while p < len && ptr_read_u8(buf, p) >= 48 && ptr_read_u8(buf, p) <= 57 { p += 1 }
+                }
+            }
+            if depth == 4 && in_meta == 1 && in_nested == 1 && key_code == 3 && is_int == 1 {
+                if neg == 1 { v = -v }
+                let cur = ptr_read_u64(sum_out, 0) as i64
+                ptr_write_u64(sum_out, 0, (cur + v) as u64)
+            }
+            return p
+        }
+    }
+    return -1
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io]
+{
+    let mut path: ptr = "json_50mb.json"
+    if argc >= 2 {
+        unsafe { path = argv[1] }
+    }
+
+    let mut fsize: i64 = 0
+    let buf = file_read_all(path, &mut fsize)
+    if ptr_to_u64(buf) == 0 || fsize <= 0 {
+        println_str("Failed to open JSON file")
+        return 1
+    }
+
+    let mut st = JsonState {
+        buf: buf,
+        len: fsize,
+        pos: 0,
+        record_count: 0,
+        amount_sum: 0,
+        ok: 1
+    }
+    parse_json_array(&mut st)
+    if st.ok == 0 {
+        println_str("JSON parse error")
+        free_bytes(buf)
+        return 1
+    }
+
+    print_str("count=")
+    print_i64(st.record_count)
+    print_str("sum=")
+    print_i64(st.amount_sum)
+
+    free_bytes(buf)
+    return 0
+}

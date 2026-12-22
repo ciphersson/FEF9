@@ -1,0 +1,18 @@
+// SPEC: 6.3
+// EXPECT: RUN_TRAP E0601
+// MODE: managed
+// STAGE2: no
+module conf::e0601
+
+pub pure fn need_pos(x: i64) -> i64
+    effects [no_alloc]
+    pre { x > 0 }
+{
+    return x
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    return need_pos(-1) as i32
+}

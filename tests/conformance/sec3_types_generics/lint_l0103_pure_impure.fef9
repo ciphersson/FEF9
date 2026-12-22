@@ -1,0 +1,11 @@
+// SPEC: 7.3
+// EXPECT: LINT L0103
+// MODE: managed
+// STAGE2: no
+module conf::l0103
+
+pub pure fn impure_decl() -> i64
+    effects [io]
+{
+    return 1
+}

@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.fef9 text eol=lf linguist-language=FEF9
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.ld text eol=lf
+*.png binary
+*.ico binary

@@ -1,0 +1,17 @@
+// SPEC: 5.3
+// EXPECT: FAIL E0403
+// MODE: managed
+// STAGE2: yes
+module conf::e0403
+
+struct Owned {
+    v: i64
+}
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    let a = Owned { v: 1 }
+    let b = a
+    return a.v + b.v
+}

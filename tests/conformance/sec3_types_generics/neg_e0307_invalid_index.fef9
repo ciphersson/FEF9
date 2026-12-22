@@ -1,0 +1,12 @@
+// SPEC: 3.2
+// EXPECT: FAIL E0307
+// MODE: managed
+// STAGE2: no
+module conf::e0307
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    let x: i64 = 5
+    return x[0]
+}

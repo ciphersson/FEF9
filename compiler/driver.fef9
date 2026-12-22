@@ -1,0 +1,131 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: External LLVM / LLD Driver
+// Writes emitted LLVM IR and invokes clang / ld.lld / rust-objcopy.
+// ============================================================================
+
+pub fn drv_str_append(buf: ptr, len: &mut i64, s: ptr)
+    effects [no_alloc]
+{
+    let n = cstr_len(s)
+    unsafe {
+        memcpy_bytes(ptr_add(buf, *len), s, n)
+        ptr_write_u8(buf, *len + n, 0)
+    }
+    *len += n
+}
+
+pub fn drv_write_ir(cx: &Compiler, ir_path: ptr) -> bool
+    effects [io, ffi]
+{
+    let mut fp: ptr = u64_to_ptr(0)
+    unsafe { fp = fopen(ir_path, "wb") }
+    if ptr_to_u64(fp) == 0 {
+        println_str("error: failed to open IR output file for writing")
+        return false
+    }
+    unsafe {
+        if cx.ir_hdr_len > 0 {
+            let _ = fwrite(cx.ir_hdr, 1, cx.ir_hdr_len as u64, fp)
+        }
+        if cx.ir_body_len > 0 {
+            let _ = fwrite(cx.ir_body, 1, cx.ir_body_len as u64, fp)
+        }
+        let _ = fclose(fp)
+    }
+    return true
+}
+
+pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
+    effects [alloc, io, ffi]
+{
+    if !drv_write_ir(cx, ir_path) {
+        return false
+    }
+
+    let cmd = alloc_bytes(4096)
+    let mut len: i64 = 0
+
+    if cx.mode == MODE_BARE {
+        let obj_path = alloc_bytes(1024)
+        let mut olen: i64 = 0
+        drv_str_append(obj_path, &mut olen, ir_path)
+        drv_str_append(obj_path, &mut olen, ".o")
+
+        drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\clang.exe\" --target=")
+        drv_str_append(cmd, &mut len, pool_ptr(cx, cx.target_sid))
+        drv_str_append(cmd, &mut len, " -ffreestanding")
+        if cx.release != 0 {
+            drv_str_append(cmd, &mut len, " -O2 -mcpu=cortex-a72")
+        } else {
+            drv_str_append(cmd, &mut len, " -O0")
+        }
+        drv_str_append(cmd, &mut len, " -Wno-override-module -c \"")
+        drv_str_append(cmd, &mut len, ir_path)
+        drv_str_append(cmd, &mut len, "\" -o \"")
+        drv_str_append(cmd, &mut len, obj_path)
+        drv_str_append(cmd, &mut len, "\"\"")
+
+        let mut rc: i32 = 0
+        unsafe { rc = system(cmd) }
+        if rc != 0 {
+            free_bytes(obj_path)
+            free_bytes(cmd)
+            return false
+        }
+
+        len = 0
+        drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\ld.lld.exe\"")
+        if cx.linker_sid != 0 {
+            drv_str_append(cmd, &mut len, " -T \"")
+            drv_str_append(cmd, &mut len, pool_ptr(cx, cx.linker_sid))
+            drv_str_append(cmd, &mut len, "\"")
+        }
+        drv_str_append(cmd, &mut len, " -nostdlib -o \"")
+        drv_str_append(cmd, &mut len, out_path)
+        drv_str_append(cmd, &mut len, "\" \"")
+        drv_str_append(cmd, &mut len, obj_path)
+        drv_str_append(cmd, &mut len, "\"\"")
+        unsafe { rc = system(cmd) }
+        free_bytes(obj_path)
+        if rc != 0 {
+            free_bytes(cmd)
+            return false
+        }
+
+        if cx.raw_bin_sid != 0 {
+            len = 0
+            drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\llvm-objcopy.exe\" -O binary \"")
+            drv_str_append(cmd, &mut len, out_path)
+            drv_str_append(cmd, &mut len, "\" \"")
+            drv_str_append(cmd, &mut len, pool_ptr(cx, cx.raw_bin_sid))
+            drv_str_append(cmd, &mut len, "\"\"")
+            unsafe { rc = system(cmd) }
+            if rc != 0 {
+                free_bytes(cmd)
+                return false
+            }
+        }
+        free_bytes(cmd)
+        return true
+    }
+
+    // Managed Windows x86_64 native build
+    drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\clang.exe\"")
+    if cx.release != 0 {
+        drv_str_append(cmd, &mut len, " -O3 -march=native -ffp-contract=fast -fno-math-errno")
+    } else {
+        drv_str_append(cmd, &mut len, " -O0")
+    }
+    drv_str_append(cmd, &mut len, " -Wno-override-module \"")
+    drv_str_append(cmd, &mut len, ir_path)
+    drv_str_append(cmd, &mut len, "\" -o \"")
+    drv_str_append(cmd, &mut len, out_path)
+    drv_str_append(cmd, &mut len, "\"\"")
+
+    let mut rc: i32 = 0
+    unsafe { rc = system(cmd) }
+    free_bytes(cmd)
+    return rc == 0
+}

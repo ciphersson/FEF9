@@ -1,0 +1,72 @@
+// SPEC: 3.3
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: no
+module conf::sec3_pos
+
+@packed
+struct RegFlags {
+    low: u3,
+    mid: u5,
+    high: u8
+}
+
+trait Doubler {
+    fn doubled(&self) -> i64
+        effects [no_alloc]
+}
+
+struct Wrap {
+    v: i64
+}
+
+impl Doubler for Wrap {
+    fn doubled(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.v * 2
+    }
+}
+
+pub fn pick_max<T: Ord>(a: T, b: T) -> T
+    effects [no_alloc]
+{
+    if a > b { return a }
+    return b
+}
+
+pub fn safe_div(a: i64, b: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if b == 0 { return Err(1) }
+    return Ok(a / b)
+}
+
+pub fn chain_div() -> Result<i64, i32>
+    effects [no_alloc]
+{
+    let x = safe_div(42, 2)?
+    return Ok(x)
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let f: f32 = 1.5f32
+    let big: i128 = 1000000000000i128 * 1000000000i128
+    let ubig: u128 = 42u128
+    let r = RegFlags { low: 5, mid: 17, high: 200 }
+    let w = Wrap { v: 21 }
+    let mx = pick_max::<i64>(10, 25)
+    let div_ok = match chain_div() {
+        Ok(v) => v,
+        Err(_) => -1
+    }
+    let arr: i64[3] = [4, 5, 6]
+    let sl: &[i64] = arr[0..2]
+    let s: &str = "ok"
+    if f > 1.0f32 && big > 0i128 && ubig == 42u128 && r.high == 200 && w.doubled() == 42 && mx == 25 && div_ok == 21 && sl.len == 2 && s.len == 2 {
+        return 0
+    }
+    return 1
+}

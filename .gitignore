@@ -1,0 +1,36 @@
+# Rust / Cargo build outputs
+fef9c/target/
+target/
+
+# FEF9 compiled artifacts
+*.exe
+*.pdb
+*.ll
+*.o
+*.obj
+*.elf
+*.img
+*.lib
+*.a
+*.dll
+*.so
+*.dylib
+*.fef9i
+.fef9_cache/
+build_cache/
+vendor/
+
+# Benchmark generated inputs and outputs
+benchmark_unbiased/inputs/*.txt
+benchmark_unbiased/inputs/*.json
+benchmark_unbiased/**/output.pbm
+*.pbm
+
+# Temp & editor files
+.tmp/
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/*.log

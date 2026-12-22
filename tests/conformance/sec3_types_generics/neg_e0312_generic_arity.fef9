@@ -1,0 +1,13 @@
+// SPEC: 3.3
+// EXPECT: FAIL E0312
+// MODE: managed
+// STAGE2: no
+module conf::e0312
+
+pub fn id<T>(x: T) -> T effects [no_alloc] { return x }
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    return id::<i64, i32>(1) as i32
+}

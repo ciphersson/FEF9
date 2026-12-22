@@ -1,0 +1,160 @@
+module bench::regex_dna
+
+// Tier B regex_dna: 100% pure FEF9 using std::regex (zero extern "C").
+// Uses FEF9's general-purpose compiled regex engine (256-bit class masks +
+// first-byte dispatch table for fixed unions, Thompson NFA for quantifiers).
+
+use std::regex
+
+static mut RNG_SEED: u64 = 42
+
+pub fn gen_random(max_val: f64) -> f64
+    effects [mut_global]
+{
+    let im: u64 = 139968
+    let ia: u64 = 3877
+    let ic: u64 = 29573
+    RNG_SEED = (RNG_SEED * ia + ic) % im
+    return (max_val * (RNG_SEED as f64)) / (im as f64)
+}
+
+pub fn append_cstr(dst: ptr, pos: i64, s: ptr) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = pos
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            let b = ptr_read_u8(s, i)
+            if b == 0 { break }
+            ptr_write_u8(dst, p, b)
+            p += 1
+            i += 1
+        }
+    }
+    return p
+}
+
+pub fn repeat_fasta(dst: ptr, start_pos: i64, alu: ptr, alen: i64, n: i64) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = start_pos
+    let mut apos: i64 = 0
+    let mut col: i64 = 0
+    unsafe {
+        for i in 0..n {
+            ptr_write_u8(dst, p, ptr_read_u8(alu, apos))
+            p += 1
+            apos += 1
+            if apos == alen { apos = 0 }
+            col += 1
+            if col == 60 {
+                ptr_write_u8(dst, p, 10)
+                p += 1
+                col = 0
+            }
+        }
+        if col != 0 {
+            ptr_write_u8(dst, p, 10)
+            p += 1
+        }
+    }
+    return p
+}
+
+pub fn random_fasta(dst: ptr, start_pos: i64, chars: ptr, probs: ptr, tlen: i64, n: i64) -> i64
+    effects [mut_global]
+{
+    let mut p: i64 = start_pos
+    let mut col: i64 = 0
+    unsafe {
+        for i in 0..n {
+            let r = gen_random(1.0)
+            let mut ch = ptr_read_u8(chars, tlen - 1)
+            for j in 0..tlen {
+                if r < ptr_read_f64(probs, j) {
+                    ch = ptr_read_u8(chars, j)
+                    break
+                }
+            }
+            ptr_write_u8(dst, p, ch)
+            p += 1
+            col += 1
+            if col == 60 {
+                ptr_write_u8(dst, p, 10)
+                p += 1
+                col = 0
+            }
+        }
+        if col != 0 {
+            ptr_write_u8(dst, p, 10)
+            p += 1
+        }
+    }
+    return p
+}
+
+pub fn main() -> i32
+    effects [alloc, io, mut_global]
+{
+    let n: i64 = 100000
+    let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+    let alen = rx_str_len(alu)
+
+    let iub_c = "acgtBDHKMNRSVWY"
+    let mut iub_p: f64[15] = [
+        0.27, 0.39, 0.51, 0.78,
+        0.80, 0.82, 0.84, 0.86, 0.88, 0.90, 0.92, 0.94, 0.96, 0.98, 1.00
+    ]
+    let hs_c = "acgt"
+    let mut hs_p: f64[4] = [
+        0.3029549426680,
+        0.5009432431601,
+        0.6984905497992,
+        1.0000000000000
+    ]
+
+    let raw = alloc_uninit(1200000)
+    let mut rlen: i64 = 0
+    rlen = append_cstr(raw, rlen, ">ONE Homo sapiens alu\n")
+    rlen = repeat_fasta(raw, rlen, alu, alen, 2 * n)
+    rlen = append_cstr(raw, rlen, ">TWO IUB ambiguity codes\n")
+    unsafe {
+        let ip: ptr = &mut iub_p[0]
+        rlen = random_fasta(raw, rlen, iub_c, ip, 15, 3 * n)
+    }
+    rlen = append_cstr(raw, rlen, ">THREE Homo sapiens frequency\n")
+    unsafe {
+        let hp: ptr = &mut hs_p[0]
+        rlen = random_fasta(raw, rlen, hs_c, hp, 4, 5 * n)
+    }
+
+    let seq = alloc_uninit(1200000)
+    let seq_len = regex_remove_all(">.*\\n|\\n", raw, rlen, seq)
+    free_bytes(raw)
+
+    print_str("length=")
+    print_i64(seq_len)
+
+    let mut pats: ptr[9] = [
+        "agggtaaa|tttaccct",
+        "[cgt]gggtaaa|tttaccc[acg]",
+        "a[act]ggtaaa|tttacc[agt]t",
+        "ag[act]gtaaa|tttac[agt]ct",
+        "agg[act]taaa|ttta[agt]cct",
+        "aggg[acg]aaa|ttt[cgt]ccct",
+        "agggt[cgt]aa|tt[acg]accct",
+        "agggta[cgt]a|t[acg]taccct",
+        "agggtaa[cgt]|[acg]ttaccct"
+    ]
+    for i in 0..9 {
+        let p = pats[i]
+        let cnt = regex_count(p, seq, seq_len, 1)
+        print_str(p)
+        print_str(" ")
+        print_i64(cnt)
+    }
+
+    free_bytes(seq)
+    return 0
+}

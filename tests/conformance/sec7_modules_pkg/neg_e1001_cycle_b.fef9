@@ -1,0 +1,9 @@
+// SPEC: 7.1
+// EXPECT: HELPER
+// MODE: managed
+// STAGE2: yes
+module conf::e1001_b
+
+include "neg_e1001_cycle_a.fef9"
+
+pub fn fb() -> i64 effects [no_alloc] { return 2 }

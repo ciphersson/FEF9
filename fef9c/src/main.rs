@@ -1,0 +1,964 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, exit};
+
+use fef9c::borrowck::BorrowChecker;
+use fef9c::c_abi::{AbiType, CAbiEmitter, ExportedFn, ExternFn};
+use fef9c::codegen::{CompileMode, LlvmEmitter};
+use fef9c::comptime::{ComptimeEvaluator, ComptimeExpr, ComptimeFn, ComptimeStmt, ConstValue};
+use fef9c::debuginfo::{DebugFormat, DebugInfoBuilder};
+use fef9c::diag::render_json_diag;
+use fef9c::driver::{BuildConfig, build_native};
+use fef9c::effects::{EffectChecker, load_fef9_toml_ceiling};
+use fef9c::ffi_audit::{Lockfile, audit_program};
+use fef9c::fmt_lint::{FmtExpr, FmtFn, FmtProgram, FmtStmt, Formatter, Linter};
+use fef9c::frontend::parse_file;
+use fef9c::modules::build_incremental;
+use fef9c::monomorph::monomorphize_program;
+use fef9c::layout::{FieldType, StructField, StructRepr, compute_struct_layout, emit_llvm_struct, emit_packed_getter};
+use fef9c::lsp::LspServer;
+use fef9c::pkg::{self, DepSpec};
+use fef9c::reflection::{FieldInfo, TypeInfo, TypeRegistry};
+use fef9c::tensor_pass::{Layout, TensorOp, TensorSimdLowerer, TensorType};
+use fef9c::test_runner::TestRunner;
+use fef9c::typeck::TypeChecker;
+use fef9c::ub_verifier::{BorrowKind, Provenance, UbVerifier, UbVerifierV2};
+use fef9c::{Expr, FnDecl, Program, Stmt, TypeExpr};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("help");
+    let rest = if args.len() > 2 { &args[2..] } else { &[] };
+
+    let bare = args.iter().any(|a| a == "--mode=bare");
+    let ub_mode_bare = args.iter().any(|a| a == "--ub-mode=bare");
+    let release = args.iter().any(|a| a == "--release");
+    let json = args.iter().any(|a| a == "--json");
+    let check_ub = args.iter().any(|a| a == "--check-ub") || ub_mode_bare;
+    let gui = args.iter().any(|a| a == "--gui");
+    let debug_info = args.iter().any(|a| a == "--debug" || a == "-g");
+    let locked = args.iter().any(|a| a == "--locked");
+    let incremental = args.iter().any(|a| a == "--incremental");
+    let effect_inlay_hints = args.iter().any(|a| a == "--effect-inlay-hints");
+    let mode = if bare { CompileMode::Bare } else { CompileMode::Managed };
+
+    let ceiling_override: Option<Vec<String>> = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--effect-ceiling="))
+        .map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.trim().to_string()).collect());
+
+    let default_target = if bare {
+        "aarch64-unknown-none"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(target_os = "linux") {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(target_os = "macos") {
+        "x86_64-apple-darwin"
+    } else {
+        "x86_64-pc-windows-msvc"
+    };
+    let target = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--target="))
+        .unwrap_or(default_target);
+
+    match cmd {
+        "check"       => cmd_check(rest, mode, json, locked, ceiling_override.as_deref()),
+        "emit-ir"     => cmd_emit_ir(rest, target, mode, debug_info, check_ub, locked, ceiling_override.as_deref()),
+        "build"       => cmd_build(rest, target, mode, release, gui, debug_info, check_ub, locked, incremental, ceiling_override.as_deref()),
+        "run"         => cmd_run(rest, target, release, gui, debug_info, check_ub, locked, ceiling_override.as_deref()),
+        "test"        => cmd_test(check_ub, json, locked, rest),
+        "init"        => cmd_pkg_init(rest),
+        "new"         => cmd_pkg_new(rest),
+        "add"         => cmd_pkg_add(rest),
+        "remove"      => cmd_pkg_remove(rest),
+        "update"      => cmd_pkg_update(rest),
+        "fetch"       => cmd_pkg_fetch(rest),
+        "vendor"      => cmd_pkg_vendor(rest),
+        "doc"         => cmd_pkg_doc(rest),
+        "publish"     => cmd_pkg_publish(rest),
+        "lock"        => cmd_lock(rest),
+        "fmt"         => cmd_fmt(rest),
+        "lint"        => cmd_lint(rest, json),
+        "lsp"         => {
+            let mut srv = LspServer::new(effect_inlay_hints);
+            if let Err(e) = srv.run_stdio() {
+                eprintln!("[lsp] IO error: {}", e);
+                exit(1);
+            }
+        }
+        "simd-matmul" => cmd_simd_matmul(target),
+        "c-abi"       => cmd_c_abi(target),
+        "layout"      => cmd_layout(),
+        "comptime"    => cmd_comptime(),
+        "reflect"     => cmd_reflect(),
+        "check-ub"    => cmd_check_ub(),
+        "debuginfo"   => cmd_debuginfo(mode),
+        "run-all" => {
+            cmd_emit_ir(&[], target, mode, debug_info, false, false, None);
+            cmd_simd_matmul(target);
+            cmd_c_abi(target);
+            cmd_layout();
+            cmd_comptime();
+            cmd_reflect();
+            cmd_check_ub();
+            cmd_debuginfo(mode);
+            cmd_fmt(&[]);
+            cmd_lint(&[], false);
+        }
+        _ => print_usage(),
+    }
+}
+
+fn find_positional_file(args: &[String]) -> Option<&str> {
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "-o" || a == "--out" || a == "--linker-script" || a == "--raw-bin" {
+            skip_next = true;
+            continue;
+        }
+        if a.starts_with('-') {
+            continue;
+        }
+        return Some(a.as_str());
+    }
+    None
+}
+
+fn find_flag_value<'a>(args: &'a [String], short: &str, prefix: &str) -> Option<&'a str> {
+    for i in 0..args.len() {
+        if args[i] == short && i + 1 < args.len() {
+            return Some(args[i + 1].as_str());
+        }
+        if let Some(v) = args[i].strip_prefix(prefix) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn collect_libs(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter_map(|a| a.strip_prefix("-l").map(String::from))
+        .collect()
+}
+
+fn print_usage() {
+    println!(
+        "fef9c 1.0.0 - FEF9 (Frank Edward Forrester 9000) Compiler & Tooling CLI
+
+USAGE:
+    fef9c <SUBCOMMAND> [FILE.fef9] [OPTIONS]
+
+SUBCOMMANDS:
+    check [file]  Parse, type-check, effect-check, borrow-check & FFI-audit (or fef9.toml)
+    emit-ir [f]   Emit LLVM 20 IR (.ll) for a .fef9 file (or sample program)
+    build [file]  Compile a .fef9 file or fef9.toml package to native EXE/ELF/img
+    run [file]    Compile & execute a managed .fef9 program or fef9.toml package
+    test [file]   Run UB suite, @test functions in <file.fef9>, or fef9.toml package
+    init          Initialize a fef9.toml package in the current directory (--lib optional)
+    new <name>    Create a new FEF9 package directory (--lib optional)
+    add <dep>     Add a dependency to fef9.toml (--path, --git, --rev, --version, --max-effects)
+    remove <dep>  Remove a dependency from fef9.toml
+    update        Resolve dependencies and write reproducible fef9.lock.json
+    fetch         Fetch/resolve all dependencies declared in fef9.toml
+    vendor        Copy resolved dependencies into vendor/ for offline builds
+    doc           Generate Markdown API docs in target/doc/
+    publish       Publish package to a local registry (--registry=<dir>)
+    lock <file>   Generate reproducible SHA-256 lockfile (fef9.lock.json)
+    fmt [file]    Format a .fef9 file (or built-in sample)
+    lint [file]   Lint a .fef9 file with JSON diagnostics (L0101..L0104)
+    lsp           Run JSON-RPC 2.0 Language Server over stdio
+    simd-matmul   Emit AVX2/FMA SIMD matmul IR to gemm.ll
+    c-abi         Emit extern \"C\" import & dllexport header
+    layout        Compute @packed struct layout & bit getter
+    comptime      Run sandboxed pure/no_alloc comptime evaluator
+    reflect       Generate @json serializer via type_info<T>()
+    check-ub      Run Miri-style provenance, aliasing & MMIO checks
+    debuginfo     Emit DWARF/CodeView !DI* metadata trailer
+    run-all       Execute all phase demos in sequence
+
+OPTIONS:
+    -o <PATH>                   Output path (.ll, .exe, .elf, or .lock.json)
+    --mode=bare                 Target freestanding bare-metal
+    --target=<TRIPLE>           Override LLVM target triple
+    --linker-script=<PATH>      Linker script for --mode=bare
+    --raw-bin=<PATH>            Emit raw binary image via rust-objcopy (e.g. kernel8.img)
+    --release                   Compile with -O3/-march=native (managed) or -O2 (bare)
+    -g, --debug                 Emit DWARF v5 / CodeView PDB debug info metadata
+    --check-ub                  Instrument runtime bounds/null/MMIO UB guards
+    --locked                    Verify SHA-256 digests against fef9.lock.json (E0903)
+    --effect-ceiling=a,b,c      Override fef9.toml effect ceiling
+    --effect-inlay-hints        Emit inferred effect inlay hints in `fef9c lsp`
+    -l<LIB>                     Link extra system library (e.g. -luser32 -lgdi32)
+    --gui                       Link Windows GUI subsystem (no console window)
+    --json                      Emit machine-readable JSON diagnostics"
+    );
+}
+
+fn find_lockfile(start_path: &Path) -> Option<PathBuf> {
+    let mut dir = if start_path.is_file() { start_path.parent()?.to_path_buf() } else { start_path.to_path_buf() };
+    for _ in 0..4 {
+        let cand = dir.join("fef9.lock.json");
+        if cand.exists() {
+            return Some(cand);
+        }
+        if !dir.pop() { break; }
+    }
+    None
+}
+
+fn check_pipeline(
+    path: &Path,
+    mode: CompileMode,
+    locked: bool,
+    ceiling_override: Option<&[String]>,
+) -> Result<Program, Vec<serde_json::Value>> {
+    let raw_src = fs::read_to_string(path).unwrap_or_default();
+    let (prog, parse_diags) = match parse_file(path) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(vec![serde_json::json!({
+                "code": "E0001", "severity": "error", "stage": "io", "message": e
+            })]);
+        }
+    };
+
+    let mut errors = Vec::new();
+    for d in parse_diags {
+        if d.severity == "error" {
+            errors.push(serde_json::to_value(d).unwrap());
+        }
+    }
+    let concrete_prog = match monomorphize_program(&prog) {
+        Ok(cp) => cp,
+        Err(merrs) => {
+            for me in merrs {
+                errors.push(serde_json::to_value(me).unwrap());
+            }
+            return Err(errors);
+        }
+    };
+    let prog = concrete_prog;
+    for e in TypeChecker::new().check_program(&prog) {
+        errors.push(serde_json::to_value(e).unwrap());
+    }
+
+    // Load fef9.toml effect_ceiling unless explicitly overridden
+    let ceiling_owned: Vec<String> = if let Some(ov) = ceiling_override {
+        ov.to_vec()
+    } else {
+        load_fef9_toml_ceiling(path).map(|(_, c)| c).unwrap_or_default()
+    };
+    let ceiling_refs: Vec<&str> = ceiling_owned.iter().map(String::as_str).collect();
+    for e in EffectChecker::new(mode, &ceiling_refs).check_program(&prog) {
+        errors.push(serde_json::to_value(e).unwrap());
+    }
+
+    let mut bc = BorrowChecker::new();
+    bc.check_no_manual_lifetimes(&raw_src);
+    bc.check_program(&prog);
+    for e in bc.finish() {
+        errors.push(serde_json::to_value(e).unwrap());
+    }
+
+    for e in audit_program(&prog) {
+        errors.push(serde_json::to_value(e).unwrap());
+    }
+
+    if locked {
+        match find_lockfile(path) {
+            Some(lf_path) => match fs::read_to_string(&lf_path).map_err(|e| e.to_string()).and_then(|s| Lockfile::from_json(&s)) {
+                Ok(lf) => {
+                    for e in lf.verify_files(&prog.source_files) {
+                        errors.push(serde_json::to_value(e).unwrap());
+                    }
+                }
+                Err(e) => errors.push(serde_json::json!({
+                    "code": "E0903", "severity": "error", "stage": "lockfile", "message": e
+                })),
+            },
+            None => errors.push(serde_json::json!({
+                "code": "E0903", "severity": "error", "stage": "lockfile", "message": "Missing fef9.lock.json for --locked build"
+            })),
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(prog)
+    } else {
+        Err(errors)
+    }
+}
+
+fn resolve_manifest_arg(args: &[String]) -> Option<PathBuf> {
+    if let Some(p) = args.iter().find_map(|a| a.strip_prefix("--manifest-path=")) {
+        return Some(PathBuf::from(p));
+    }
+    let cwd = PathBuf::from("fef9.toml");
+    if cwd.exists() { Some(cwd) } else { None }
+}
+
+fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceiling_override: Option<&[String]>) {
+    let Some(file) = find_positional_file(args) else {
+        if let Some(manifest) = resolve_manifest_arg(args) {
+            match pkg::check_package(&manifest, locked, ceiling_override) {
+                Ok((prog, ws)) => {
+                    if json {
+                        println!("{}", serde_json::json!({
+                            "ok": true, "manifest": manifest.display().to_string(),
+                            "packages": ws.packages.len(), "functions": prog.all_functions().len(), "errors": []
+                        }));
+                    } else {
+                        println!("[check] OK: {} ({} pkgs, {} fns)", manifest.display(), ws.packages.len(), prog.all_functions().len());
+                    }
+                }
+                Err(errs) => {
+                    if json {
+                        println!("{}", serde_json::json!({ "ok": false, "errors": errs }));
+                    } else {
+                        eprintln!("[check] FAILED:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                    }
+                    exit(1);
+                }
+            }
+            return;
+        }
+        eprintln!("Usage: fef9c check <file.fef9> [--mode=bare] [--json] [--locked] [--effect-ceiling=...]");
+        exit(1);
+    };
+    match check_pipeline(Path::new(file), mode, locked, ceiling_override) {
+        Ok(prog) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true, "file": file,
+                        "functions": prog.all_functions().len(),
+                        "structs": prog.structs.len(),
+                        "impls": prog.impls.len(),
+                        "errors": []
+                    })
+                );
+            } else {
+                println!(
+                    "[check] OK: {} ({} structs, {} enums, {} statics, {} impls, {} fns)",
+                    file,
+                    prog.structs.len(),
+                    prog.enums.len(),
+                    prog.statics.len(),
+                    prog.impls.len(),
+                    prog.all_functions().len()
+                );
+            }
+        }
+        Err(errs) => {
+            if json {
+                println!("{}", serde_json::json!({ "ok": false, "file": file, "errors": errs }));
+            } else {
+                let src = fs::read_to_string(file).ok();
+                eprintln!("[check] FAILED with {} error(s):", errs.len());
+                for e in &errs {
+                    eprint!("{}", render_json_diag(e, file, src.as_deref()));
+                }
+            }
+            exit(1);
+        }
+    }
+}
+
+fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: bool, check_ub: bool, locked: bool, ceiling_override: Option<&[String]>) {
+    let out_path = find_flag_value(args, "-o", "--out=").unwrap_or("out.ll");
+    let prog = if let Some(file) = find_positional_file(args) {
+        match check_pipeline(Path::new(file), mode, locked, ceiling_override) {
+            Ok(p) => p,
+            Err(errs) => {
+                eprintln!("[emit-ir] Check failed:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                exit(1);
+            }
+        }
+    } else {
+        let name = if mode == CompileMode::Bare { "kernel_main" } else { "compute" };
+        Program {
+            functions: vec![FnDecl {
+                is_pub: true,
+                is_pure: false,
+                is_async: false,
+                is_no_mangle: mode == CompileMode::Bare,
+                is_export_c: false,
+                is_test: false,
+                name: name.into(),
+                generics: vec![],
+                params: vec![],
+                ret_type: TypeExpr::I64,
+                effects: vec![],
+                pre_conds: vec![],
+                post_conds: vec![],
+                stmts: vec![
+                    Stmt::Let { name: "x".into(), is_mut: false, ty: Some(TypeExpr::I64), value: Expr::Int(42) },
+                    Stmt::Return(Some(Expr::Binary {
+                        op: "+",
+                        lhs: Box::new(Expr::Ident("x".into())),
+                        rhs: Box::new(Expr::Int(10)),
+                    })),
+                ],
+            }],
+            ..Program::default()
+        }
+    };
+    let mut emitter = LlvmEmitter::new(target, mode)
+        .with_debug(debug_info)
+        .with_ub_checks(check_ub);
+    if let Some(file) = find_positional_file(args) {
+        emitter = emitter.with_source_file(Path::new(file));
+    }
+    let ir = match emitter.emit_program_checked(&prog)
+    {
+        Ok(ir) => ir,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error[E0099] (codegen): {}", e);
+            }
+            exit(1);
+        }
+    };
+    fs::write(out_path, &ir).expect("failed to write LLVM IR");
+    println!("[emit-ir] Wrote {} ({} bytes, target={})", out_path, ir.len(), target);
+}
+
+fn cmd_build(
+    args: &[String],
+    target: &str,
+    mode: CompileMode,
+    release: bool,
+    gui: bool,
+    debug_info: bool,
+    check_ub: bool,
+    locked: bool,
+    incremental: bool,
+    ceiling_override: Option<&[String]>,
+) {
+    let Some(file) = find_positional_file(args) else {
+        if let Some(manifest) = resolve_manifest_arg(args) {
+            let out_ov = find_flag_value(args, "-o", "--out=").map(PathBuf::from);
+            match pkg::build_package(&manifest, Some(target), release, debug_info, check_ub, locked, gui, out_ov.as_deref()) {
+                Ok(bin) => println!("[build] OK: {}", bin.display()),
+                Err(errs) => {
+                    eprintln!("[build] FAILED:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                    exit(1);
+                }
+            }
+            return;
+        }
+        eprintln!("Usage: fef9c build <file.fef9> [-o <out>] [--mode=bare] [--target=<triple>] [--linker-script=<ld>] [--raw-bin=<img>] [--release] [--gui] [--debug] [--check-ub] [--locked]");
+        exit(1);
+    };
+    let src_path = Path::new(file);
+    let prog = match check_pipeline(src_path, mode, locked, ceiling_override) {
+        Ok(p) => p,
+        Err(errs) => {
+            eprintln!("[build] Check failed:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+            exit(1);
+        }
+    };
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+    let default_out = if mode == CompileMode::Bare {
+        format!("{}.elf", stem)
+    } else if target.contains("windows") {
+        format!("{}.exe", stem)
+    } else {
+        stem.to_string()
+    };
+    let output_bin = PathBuf::from(find_flag_value(args, "-o", "--out=").unwrap_or(&default_out));
+    let ir_path = output_bin.with_extension("ll");
+    let linker_script = find_flag_value(args, "--linker-script", "--linker-script=").map(PathBuf::from);
+    let raw_bin_out = find_flag_value(args, "--raw-bin", "--raw-bin=").map(PathBuf::from);
+    let extra_libs = collect_libs(args);
+
+    if incremental && linker_script.is_none() && raw_bin_out.is_none() {
+        match build_incremental(&prog, src_path, &output_bin, target, mode, release, debug_info, check_ub, &extra_libs, gui) {
+            Ok(rep) => {
+                println!(
+                    "[build] OK (incremental): {} (compiled={}, cached={})",
+                    rep.output_bin.display(),
+                    rep.compiled_modules.len(),
+                    rep.cached_modules.len()
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("[build] FAILED (incremental): {}", e);
+                exit(1);
+            }
+        }
+    }
+
+    let ir = match LlvmEmitter::new(target, mode)
+        .with_debug(debug_info)
+        .with_source_file(src_path)
+        .with_ub_checks(check_ub)
+        .emit_program_checked(&prog)
+    {
+        Ok(ir) => ir,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error[E0099] (codegen): {}", e);
+            }
+            exit(1);
+        }
+    };
+    fs::write(&ir_path, &ir).expect("failed to write intermediate .ll");
+
+    let cfg = BuildConfig {
+        ir_path,
+        output_bin: output_bin.clone(),
+        target_triple: target.into(),
+        mode,
+        release,
+        linker_script,
+        raw_bin_out: raw_bin_out.clone(),
+        extra_libs,
+        gui_subsystem: gui,
+        debug_info,
+    };
+    if let Err(e) = build_native(&cfg) {
+        eprintln!("[build] FAILED: {}", e);
+        exit(1);
+    }
+    println!("[build] OK: {}", output_bin.display());
+    if let Some(raw) = raw_bin_out {
+        println!("[build] RAW: {}", raw.display());
+    }
+}
+
+fn cmd_run(
+    args: &[String],
+    target: &str,
+    release: bool,
+    gui: bool,
+    debug_info: bool,
+    check_ub: bool,
+    locked: bool,
+    ceiling_override: Option<&[String]>,
+) {
+    let Some(file) = find_positional_file(args) else {
+        if let Some(manifest) = resolve_manifest_arg(args) {
+            match pkg::build_package(&manifest, Some(target), release, debug_info, check_ub, locked, gui, None) {
+                Ok(bin) => {
+                    let status = Command::new(&bin).status().expect("failed to execute built package");
+                    exit(status.code().unwrap_or(1));
+                }
+                Err(errs) => {
+                    eprintln!("[run] FAILED:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                    exit(1);
+                }
+            }
+        }
+        eprintln!("Usage: fef9c run <file.fef9> [--release]");
+        exit(1);
+    };
+    let src_path = Path::new(file);
+    let tmp_dir = env::temp_dir().join("fef9c_run");
+    let _ = fs::create_dir_all(&tmp_dir);
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
+    let out_exe = tmp_dir.join(if cfg!(windows) { format!("{}.exe", stem) } else { stem.to_string() });
+    let ir_path = tmp_dir.join(format!("{}.ll", stem));
+
+    let prog = match check_pipeline(src_path, CompileMode::Managed, locked, ceiling_override) {
+        Ok(p) => p,
+        Err(errs) => {
+            eprintln!("[run] Check failed:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+            exit(1);
+        }
+    };
+    let ir = match LlvmEmitter::new(target, CompileMode::Managed)
+        .with_debug(debug_info)
+        .with_source_file(src_path)
+        .with_ub_checks(check_ub)
+        .emit_program_checked(&prog)
+    {
+        Ok(ir) => ir,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error[E0099] (codegen): {}", e);
+            }
+            exit(1);
+        }
+    };
+    fs::write(&ir_path, &ir).expect("failed to write temp .ll");
+
+    let cfg = BuildConfig {
+        ir_path,
+        output_bin: out_exe.clone(),
+        target_triple: target.into(),
+        mode: CompileMode::Managed,
+        release,
+        linker_script: None,
+        raw_bin_out: None,
+        extra_libs: collect_libs(args),
+        gui_subsystem: gui,
+        debug_info,
+    };
+    if let Err(e) = build_native(&cfg) {
+        eprintln!("[run] Build failed: {}", e);
+        exit(1);
+    }
+    let status = Command::new(&out_exe).status().expect("failed to run compiled binary");
+    exit(status.code().unwrap_or(1));
+}
+
+fn cmd_test(check_ub: bool, _json: bool, locked: bool, args: &[String]) {
+    let runner = TestRunner::new(check_ub);
+    if let Some(file) = find_positional_file(args) {
+        match runner.run_file_tests(Path::new(file)) {
+            Ok(report) => {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                if !report.ok {
+                    exit(1);
+                }
+            }
+            Err(e) => {
+                eprintln!("[test] FAILED: {}", e);
+                exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(manifest) = resolve_manifest_arg(args) {
+        match pkg::test_package(&manifest, check_ub, locked) {
+            Ok(val) => {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap());
+                if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    exit(1);
+                }
+            }
+            Err(errs) => {
+                eprintln!("[test] FAILED:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                exit(1);
+            }
+        }
+        return;
+    }
+    let filter = args.iter().find_map(|a| a.strip_prefix("--filter="));
+    let report = runner.run_suite(filter);
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    if !report.ok {
+        exit(1);
+    }
+}
+
+fn cmd_pkg_init(args: &[String]) {
+    let is_lib = args.iter().any(|a| a == "--lib");
+    let dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Err(e) = pkg::cmd_init(&dir, is_lib) {
+        eprintln!("[init] {} ({}): {}", e.code, e.stage, e.message);
+        exit(1);
+    }
+    println!("[init] OK: {}", dir.join("fef9.toml").display());
+}
+
+fn cmd_pkg_new(args: &[String]) {
+    let is_lib = args.iter().any(|a| a == "--lib");
+    let Some(name) = find_positional_file(args) else {
+        eprintln!("Usage: fef9c new <name> [--lib]");
+        exit(1);
+    };
+    let parent = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match pkg::cmd_new(&parent, name, is_lib) {
+        Ok(dir) => println!("[new] OK: {}", dir.display()),
+        Err(e) => {
+            eprintln!("[new] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_pkg_add(args: &[String]) {
+    let Some(name) = find_positional_file(args) else {
+        eprintln!("Usage: fef9c add <name> [--version=<v>] [--path=<dir>] [--git=<url>] [--rev=<r>] [--max-effects=a,b]");
+        exit(1);
+    };
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    let spec = DepSpec {
+        version: args.iter().find_map(|a| a.strip_prefix("--version=")).map(String::from),
+        path: args.iter().find_map(|a| a.strip_prefix("--path=")).map(String::from),
+        git: args.iter().find_map(|a| a.strip_prefix("--git=")).map(String::from),
+        rev: args.iter().find_map(|a| a.strip_prefix("--rev=")).map(String::from),
+        max_effects: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--max-effects="))
+            .map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.trim().to_string()).collect())
+            .unwrap_or_default(),
+    };
+    if let Err(e) = pkg::cmd_add(&manifest, name, spec) {
+        eprintln!("[add] {} ({}): {}", e.code, e.stage, e.message);
+        exit(1);
+    }
+    println!("[add] OK: {} -> {}", name, manifest.display());
+}
+
+fn cmd_pkg_remove(args: &[String]) {
+    let Some(name) = find_positional_file(args) else {
+        eprintln!("Usage: fef9c remove <name>");
+        exit(1);
+    };
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    if let Err(e) = pkg::cmd_remove(&manifest, name) {
+        eprintln!("[remove] {} ({}): {}", e.code, e.stage, e.message);
+        exit(1);
+    }
+    println!("[remove] OK: removed {}", name);
+}
+
+fn cmd_pkg_update(args: &[String]) {
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    match pkg::cmd_update(&manifest) {
+        Ok(lf) => println!("[update] OK: pinned {} package(s) in fef9.lock.json", lf.packages.len()),
+        Err(e) => {
+            eprintln!("[update] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_pkg_fetch(args: &[String]) {
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    match pkg::cmd_fetch(&manifest) {
+        Ok(ws) => println!("[fetch] OK: resolved {} package(s)", ws.packages.len()),
+        Err(e) => {
+            eprintln!("[fetch] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_pkg_vendor(args: &[String]) {
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    let vdir = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--vendor-dir="))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("vendor"));
+    match pkg::cmd_vendor(&manifest, &vdir) {
+        Ok(n) => println!("[vendor] OK: vendored {} package(s) into {}", n, vdir.display()),
+        Err(e) => {
+            eprintln!("[vendor] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_pkg_doc(args: &[String]) {
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    match pkg::cmd_doc(&manifest) {
+        Ok(dir) => println!("[doc] OK: {}", dir.display()),
+        Err(e) => {
+            eprintln!("[doc] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_pkg_publish(args: &[String]) {
+    let manifest = resolve_manifest_arg(args).unwrap_or_else(|| PathBuf::from("fef9.toml"));
+    let reg = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--registry="))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("registry"));
+    match pkg::cmd_publish(&manifest, &reg) {
+        Ok(sha) => println!("[publish] OK: sha256={} -> {}", sha, reg.display()),
+        Err(e) => {
+            eprintln!("[publish] {} ({}): {}", e.code, e.stage, e.message);
+            exit(1);
+        }
+    }
+}
+
+fn cmd_lock(args: &[String]) {
+    let Some(file) = find_positional_file(args) else {
+        eprintln!("Usage: fef9c lock <file.fef9> [-o fef9.lock.json]");
+        exit(1);
+    };
+    let (prog, _) = match parse_file(Path::new(file)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[lock] FAILED: {}", e);
+            exit(1);
+        }
+    };
+    let lf = match Lockfile::from_files(&prog.source_files) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[lock] FAILED: {}", e);
+            exit(1);
+        }
+    };
+    let out_json = lf.to_json();
+    if let Some(out_path) = find_flag_value(args, "-o", "--out=") {
+        fs::write(out_path, &out_json).expect("failed to write lockfile");
+        println!("[lock] Wrote {}", out_path);
+    } else {
+        println!("{}", out_json);
+    }
+}
+
+fn cmd_simd_matmul(target: &str) {
+    let mat_ty = TensorType { rows: 64, cols: 64, layout: Layout::ColMajor, align_bytes: 64 };
+    let op = TensorOp::MatMul {
+        a_name: "a".into(), a_ty: mat_ty,
+        b_name: "b".into(), b_ty: mat_ty,
+        out_name: "out".into(), out_ty: mat_ty,
+    };
+    let mut lowerer = TensorSimdLowerer::new(target, 4);
+    lowerer.lower_matmul("fef9_gemm_64x64", &op);
+    let ir = lowerer.finish();
+    fs::write("gemm.ll", &ir).expect("failed to write gemm.ll");
+    println!("[simd-matmul] Wrote gemm.ll ({} bytes)", ir.len());
+}
+
+fn cmd_c_abi(target: &str) {
+    let mut emitter = CAbiEmitter::new(target);
+    emitter.emit_extern_import(&ExternFn {
+        name: "puts".into(),
+        link_name: None,
+        params: vec![("s".into(), AbiType::Ptr { is_mut: false, inner: Box::new(AbiType::U8) })],
+        ret: AbiType::I32,
+        is_variadic: false,
+    });
+    emitter.emit_export_header(&ExportedFn {
+        name: "fef9_add".into(),
+        params: vec![("a".into(), AbiType::I64), ("b".into(), AbiType::I64)],
+        ret: AbiType::I64,
+    });
+    println!("[c-abi]\n{}", emitter.finish());
+}
+
+fn cmd_layout() {
+    let fields = vec![
+        StructField { name: "enable".into(), ty: FieldType::parse("u1").unwrap() },
+        StructField { name: "mode".into(), ty: FieldType::parse("u3").unwrap() },
+        StructField { name: "prescale".into(), ty: FieldType::parse("u4").unwrap() },
+        StructField { name: "reserved".into(), ty: FieldType::parse("u8").unwrap() },
+    ];
+    let layout = compute_struct_layout("ControlReg", StructRepr::Packed, &fields);
+    print!("[layout]\n{}", emit_llvm_struct(&layout));
+    if let Some(getter) = emit_packed_getter(&layout, "mode") {
+        println!("{}", getter);
+    }
+}
+
+fn cmd_comptime() {
+    let mut eval = ComptimeEvaluator::new(10_000);
+    eval.register_fn(ComptimeFn {
+        name: "square".into(),
+        params: vec!["n".into()],
+        effects: vec!["pure".into(), "no_alloc".into()],
+        body: vec![ComptimeStmt::Return(Some(ComptimeExpr::Binary {
+            op: "*",
+            lhs: Box::new(ComptimeExpr::Var("n".into())),
+            rhs: Box::new(ComptimeExpr::Var("n".into())),
+        }))],
+    });
+    match eval.eval_entry("square", vec![ConstValue::Int(12)]) {
+        Ok(val) => println!("[comptime] Folded LLVM constant: {}", val.to_llvm_literal()),
+        Err(err) => println!("{}", serde_json::to_string_pretty(&err).unwrap()),
+    }
+}
+
+fn cmd_reflect() {
+    let mut registry = TypeRegistry::new();
+    registry.register(TypeInfo {
+        name: "Note".into(),
+        kind: "struct",
+        size_bytes: 56,
+        align_bytes: 8,
+        attrs: vec!["json".into()],
+        fields: vec![
+            FieldInfo { name: "id".into(), type_name: "u64".into(), is_pub: true, attrs: vec![] },
+            FieldInfo { name: "title".into(), type_name: "String".into(), is_pub: true, attrs: vec![] },
+            FieldInfo { name: "internal_flag".into(), type_name: "bool".into(), is_pub: false, attrs: vec!["skip_json".into()] },
+        ],
+    });
+    let generated = registry.derive_json_serializer("Note").unwrap();
+    println!("[reflect]\n{}", generated);
+}
+
+fn cmd_check_ub() {
+    let mut miri = UbVerifier::new();
+    let buf = miri.alloc(16, 8);
+    miri.write(buf, &[0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
+    let _ = miri.read(buf, 4).unwrap();
+    if let Err(diag) = miri.read(buf, 8) {
+        println!("{}", serde_json::to_string_pretty(&diag).unwrap());
+    }
+    let mut miri2 = UbVerifierV2::new();
+    let matrix = miri2.alloc(64, 64);
+    let _a = miri2.acquire_borrow(matrix, 32, BorrowKind::Exclusive).unwrap();
+    let overlap = Provenance { alloc_id: matrix.alloc_id, offset: 16 };
+    if let Err(diag) = miri2.acquire_borrow(overlap, 32, BorrowKind::Exclusive) {
+        println!("{}", serde_json::to_string_pretty(&diag).unwrap());
+    }
+    if let Err(diag) = miri2.check_aligned_mmio_read(0xB8002, 4, 4) {
+        println!("{}", serde_json::to_string_pretty(&diag).unwrap());
+    }
+}
+
+fn cmd_debuginfo(mode: CompileMode) {
+    let format = if mode == CompileMode::Bare { DebugFormat::Dwarf } else { DebugFormat::CodeView };
+    let mut dbg = DebugInfoBuilder::new("main.fef9", ".", format);
+    let sub = dbg.create_subprogram("compute", 3, 0);
+    let _loc = dbg.create_location(4, 5, sub);
+    let _var = dbg.create_local_var("x", 4, sub);
+    println!("[debuginfo]{}", dbg.emit_trailer());
+}
+
+fn sample_fmt_program() -> FmtProgram {
+    FmtProgram {
+        module_path: vec!["kernel".into(), "math".into()],
+        functions: vec![FmtFn {
+            is_pub: true,
+            is_pure: true,
+            is_async: false,
+            name: "ComputeSum".into(),
+            params: vec![("a".into(), "i64".into()), ("b".into(), "i64".into())],
+            ret_type: Some("i64".into()),
+            effects: vec![],
+            stmts: vec![FmtStmt::Return(Some(FmtExpr::Binary {
+                op: "+",
+                lhs: Box::new(FmtExpr::Ident("a".into())),
+                rhs: Box::new(FmtExpr::Ident("b".into())),
+            }))],
+        }],
+    }
+}
+
+fn cmd_fmt(args: &[String]) {
+    if let Some(file) = find_positional_file(args) {
+        let (prog, _) = parse_file(Path::new(file)).expect("failed to parse file");
+        println!("{}", Formatter::format_ast(&prog));
+    } else {
+        println!("[fmt]\n{}", Formatter::format_program(&sample_fmt_program()));
+    }
+}
+
+fn cmd_lint(args: &[String], _json: bool) {
+    let report = if let Some(file) = find_positional_file(args) {
+        let (prog, _) = parse_file(Path::new(file)).expect("failed to parse file");
+        Linter::lint_ast(&prog)
+    } else {
+        Linter::lint_program(&sample_fmt_program())
+    };
+    println!("[lint]\n{}", serde_json::to_string_pretty(&report).unwrap());
+    if !report.ok {
+        exit(1);
+    }
+}

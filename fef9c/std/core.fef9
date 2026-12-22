@@ -1,0 +1,120 @@
+module std::core
+
+// FEF9 Core Prelude Types (zero heap, zero OS dependencies, --mode=bare safe).
+// Note: Option<T> and Result<T, E> are auto-injected by the monomorphizer when used,
+// so programs do not need to write `use std::core` (which stays allowed in bare mode).
+
+pub enum Option<T> {
+    Some(T),
+    None
+}
+
+impl<T> Option<T> {
+    pub fn is_some(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Some(_) => { return true },
+            None => { return false },
+        }
+    }
+
+    pub fn is_none(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Some(_) => { return false },
+            None => { return true },
+        }
+    }
+
+    pub fn unwrap_or(&self, default: T) -> T
+        effects [no_alloc]
+    {
+        match *self {
+            Some(v) => { return v },
+            None => { return default },
+        }
+    }
+}
+
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+impl<T, E> Result<T, E> {
+    pub fn is_ok(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Ok(_) => { return true },
+            Err(_) => { return false },
+        }
+    }
+
+    pub fn is_err(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Ok(_) => { return false },
+            Err(_) => { return true },
+        }
+    }
+
+    pub fn unwrap_or(&self, default: T) -> T
+        effects [no_alloc]
+    {
+        match *self {
+            Ok(v) => { return v },
+            Err(_) => { return default },
+        }
+    }
+}
+
+pub enum Poll<T> {
+    Ready(T),
+    Pending
+}
+
+impl<T> Poll<T> {
+    pub fn is_ready(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Ready(_) => { return true },
+            Pending => { return false },
+        }
+    }
+
+    pub fn is_pending(&self) -> bool
+        effects [no_alloc]
+    {
+        match *self {
+            Ready(_) => { return false },
+            Pending => { return true },
+        }
+    }
+}
+
+pub struct YieldOnce {
+    pub done: bool
+}
+
+impl YieldOnce {
+    pub fn new() -> YieldOnce
+        effects [no_alloc]
+    {
+        return YieldOnce { done: false }
+    }
+
+    pub fn poll(&mut self) -> Poll<i64>
+        effects [no_alloc]
+    {
+        if self.done {
+            return Ready(0)
+        }
+        self.done = true
+        return Pending
+    }
+}

@@ -1,0 +1,17 @@
+// SPEC: 4.2
+// EXPECT: FAIL E0503
+// MODE: managed
+// STAGE2: yes
+module conf::e0503
+
+pub fn noisy()
+    effects [io]
+{
+    println_str("hi")
+}
+
+pub fn quiet()
+    effects [no_alloc]
+{
+    noisy()
+}

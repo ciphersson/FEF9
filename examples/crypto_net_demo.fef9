@@ -1,0 +1,63 @@
+module examples::crypto_net_demo
+
+struct PacketHeader {
+    magic: u32,
+    length: u32,
+    checksum: u32
+}
+
+static mut SCRATCH_BUF: u8[16]
+
+pub pure fn fnv1a_32_byte(hash: u32, byte: u8) -> u32
+    effects [no_alloc]
+{
+    let h = hash ^ (byte as u32)
+    return h * 16777619
+}
+
+pub fn compute_scratch_hash(count: i64) -> u32
+    effects [mut_global]
+{
+    let mut h: u32 = 2166136261
+    for i in 0..count {
+        h = fnv1a_32_byte(h, SCRATCH_BUF[i])
+    }
+    return h
+}
+
+pub fn main() -> i32
+    effects [io, mut_global]
+{
+    SCRATCH_BUF[0] = 'F' as u8
+    SCRATCH_BUF[1] = 'E' as u8
+    SCRATCH_BUF[2] = 'F' as u8
+    SCRATCH_BUF[3] = '9' as u8
+
+    let digest = compute_scratch_hash(4)
+    let hdr = PacketHeader {
+        magic: 0x46454639,
+        length: 4,
+        checksum: digest
+    }
+
+    let mut first: u8 = 0
+    unsafe {
+        let p: *mut u8 = &mut SCRATCH_BUF[0]
+        first = ptr_read_u8(p, 0)
+    }
+    let shifted = (hdr.magic >> 24) & 0xFF
+
+    print_str("magic_hi=")
+    print_u64(shifted as u64)
+    print_str("first_byte=")
+    print_u64(first as u64)
+    print_str("fnv1a=")
+    print_hex(hdr.checksum as u64)
+
+    if shifted == 0x46 && first == 0x46 && hdr.checksum != 0 {
+        println_str("[FEF9-NET] STATUS: PASS")
+        return 0
+    }
+    println_str("[FEF9-NET] STATUS: FAIL")
+    return 1
+}

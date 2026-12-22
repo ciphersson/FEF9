@@ -1,0 +1,69 @@
+module std::time
+
+// FEF9 v0.7.0 Monotonic & Wall-Clock Time Utilities.
+
+pub struct Duration {
+    pub nanos: i64
+}
+
+impl Duration {
+    pub fn from_millis(ms: i64) -> Duration
+        effects [no_alloc]
+    {
+        return Duration { nanos: ms * 1000000 }
+    }
+
+    pub fn from_secs(secs: i64) -> Duration
+        effects [no_alloc]
+    {
+        return Duration { nanos: secs * 1000000000 }
+    }
+
+    pub fn as_millis(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.nanos / 1000000
+    }
+
+    pub fn as_nanos(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.nanos
+    }
+}
+
+pub struct Instant {
+    pub start_ns: i64
+}
+
+impl Instant {
+    pub fn now() -> Instant
+        effects [time]
+    {
+        return Instant { start_ns: time_monotonic_ns() }
+    }
+
+    pub fn elapsed_ns(&self) -> i64
+        effects [time]
+    {
+        return time_monotonic_ns() - self.start_ns
+    }
+
+    pub fn elapsed_ms(&self) -> i64
+        effects [time]
+    {
+        return (time_monotonic_ns() - self.start_ns) / 1000000
+    }
+}
+
+pub fn unix_timestamp() -> i64
+    effects [time]
+{
+    return time_unix_secs()
+}
+
+pub fn sleep_ms(ms: i64)
+    effects [time]
+{
+    time_sleep_ms(ms)
+}

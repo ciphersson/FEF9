@@ -1,0 +1,13 @@
+// SPEC: 6.4
+// EXPECT: RUN_TRAP E0702
+// MODE: managed
+// STAGE2: yes
+module conf::e0702
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut a: i64[4] = [0; 4]
+    let idx: i64 = 5
+    return a[idx] as i32
+}

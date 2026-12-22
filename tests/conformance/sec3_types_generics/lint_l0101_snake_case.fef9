@@ -1,0 +1,11 @@
+// SPEC: 7.3
+// EXPECT: LINT L0101
+// MODE: managed
+// STAGE2: no
+module conf::l0101
+
+pub fn BadName() -> i64
+    effects [no_alloc]
+{
+    return 1
+}

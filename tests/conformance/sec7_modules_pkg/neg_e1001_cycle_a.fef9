@@ -1,0 +1,9 @@
+// SPEC: 7.1
+// EXPECT: FAIL E1001
+// MODE: managed
+// STAGE2: yes
+module conf::e1001_a
+
+include "neg_e1001_cycle_b.fef9"
+
+pub fn fa() -> i64 effects [no_alloc] { return 1 }

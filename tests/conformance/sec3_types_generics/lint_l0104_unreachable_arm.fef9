@@ -1,0 +1,15 @@
+// SPEC: 3.4
+// EXPECT: LINT L0104
+// MODE: managed
+// STAGE2: no
+module conf::l0104
+
+pub fn dead_arm(x: i64) -> i64
+    effects [no_alloc]
+{
+    match x {
+        _ => { return 1 }
+        2 => { return 2 }
+    }
+    return 0
+}

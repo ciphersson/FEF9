@@ -1,0 +1,33 @@
+// SPEC: 5.1
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: no
+module conf::sec5_pos
+
+struct Pair {
+    x: i64,
+    y: i64
+}
+
+pub fn bump_both(a: &mut i64, b: &mut i64)
+    effects [no_alloc]
+{
+    *a += 10
+    *b += 20
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    let mut p = Pair { x: 1, y: 2 }
+    bump_both(&mut p.x, &mut p.y)
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(p.x)
+    v.push(p.y)
+    let mut s = String::from("ok")
+    s.push_str("!")
+    if v.len() == 2 && p.x == 11 && p.y == 22 && s.len() == 3 {
+        return 0
+    }
+    return 1
+}

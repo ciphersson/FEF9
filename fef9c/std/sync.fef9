@@ -1,0 +1,367 @@
+module std::sync
+
+// FEF9 v0.7.0 Synchronization Primitives: AtomicI64, AtomicBool, Mutex<T>, MutexI64, Channel<T>.
+
+pub struct AtomicI64 {
+    pub val: i64
+}
+
+impl AtomicI64 {
+    pub fn new(initial: i64) -> AtomicI64
+        effects [no_alloc]
+    {
+        return AtomicI64 { val: initial }
+    }
+
+    pub fn load(&self) -> i64
+        effects [no_alloc]
+    {
+        unsafe { return atomic_load_i64(&self.val) }
+    }
+
+    pub fn store(&mut self, v: i64)
+        effects [no_alloc]
+    {
+        unsafe { atomic_store_i64(&mut self.val, v) }
+    }
+
+    pub fn fetch_add(&mut self, delta: i64) -> i64
+        effects [no_alloc]
+    {
+        unsafe { return atomic_add_i64(&mut self.val, delta) }
+    }
+
+    pub fn fetch_sub(&mut self, delta: i64) -> i64
+        effects [no_alloc]
+    {
+        unsafe { return atomic_sub_i64(&mut self.val, delta) }
+    }
+
+    pub fn swap(&mut self, v: i64) -> i64
+        effects [no_alloc]
+    {
+        unsafe { return atomic_xchg_i64(&mut self.val, v) }
+    }
+
+    pub fn compare_exchange(&mut self, expected: i64, desired: i64) -> bool
+        effects [no_alloc]
+    {
+        unsafe { return atomic_cas_i64(&mut self.val, expected, desired) }
+    }
+}
+
+pub struct AtomicBool {
+    pub val: i64
+}
+
+impl AtomicBool {
+    pub fn new(initial: bool) -> AtomicBool
+        effects [no_alloc]
+    {
+        let mut iv: i64 = 0
+        if initial { iv = 1 }
+        return AtomicBool { val: iv }
+    }
+
+    pub fn load(&self) -> bool
+        effects [no_alloc]
+    {
+        return atomic_load_i64(&self.val) != 0
+    }
+
+    pub fn store(&mut self, v: bool)
+        effects [no_alloc]
+    {
+        let mut iv: i64 = 0
+        if v { iv = 1 }
+        atomic_store_i64(&mut self.val, iv)
+    }
+}
+
+// Reference-counted thread-safe i64 counter backed by OS SRWLOCK / mutex + atomic refcount.
+// Layout of ctrl (24 bytes): [0]=lock_ptr, [8]=value (i64), [16]=refs (i64)
+pub struct MutexI64 {
+    pub ctrl: ptr
+}
+
+impl MutexI64 {
+    pub fn new(initial: i64) -> MutexI64
+        effects [alloc, concurrent]
+    {
+        let ctrl = alloc_bytes(24)
+        let lk = mutex_new()
+        unsafe {
+            ptr_write_u64(ctrl, 0, ptr_to_u64(lk))
+            ptr_write_u64(ctrl, 1, initial as u64)
+            ptr_write_u64(ctrl, 2, 1)
+        }
+        return MutexI64 { ctrl: ctrl }
+    }
+
+    pub fn to_raw(&self) -> i64
+        effects [no_alloc]
+    {
+        return ptr_to_u64(self.ctrl) as i64
+    }
+
+    pub fn clone_handle(&self) -> MutexI64
+        effects [no_alloc]
+    {
+        unsafe {
+            let rp = ptr_add(self.ctrl, 16)
+            let _ = atomic_add_i64(rp, 1)
+        }
+        return MutexI64 { ctrl: self.ctrl }
+    }
+
+    pub fn from_raw(raw: i64) -> MutexI64
+        effects [no_alloc]
+    {
+        return MutexI64 { ctrl: u64_to_ptr(raw as u64) }
+    }
+
+    pub fn add(&self, delta: i64) -> i64
+        effects [concurrent]
+    {
+        let mut out: i64 = 0
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            let cur = ptr_read_u64(self.ctrl, 1) as i64
+            out = cur + delta
+            ptr_write_u64(self.ctrl, 1, out as u64)
+            mutex_unlock(lk)
+        }
+        return out
+    }
+
+    pub fn get(&self) -> i64
+        effects [concurrent]
+    {
+        let mut out: i64 = 0
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            out = ptr_read_u64(self.ctrl, 1) as i64
+            mutex_unlock(lk)
+        }
+        return out
+    }
+
+    pub fn set(&self, val: i64)
+        effects [concurrent]
+    {
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            ptr_write_u64(self.ctrl, 1, val as u64)
+            mutex_unlock(lk)
+        }
+    }
+}
+
+impl Drop for MutexI64 {
+    fn drop(&mut self)
+        effects [alloc, concurrent]
+    {
+        if ptr_to_u64(self.ctrl) == 0 {
+            return
+        }
+        unsafe {
+            let rp = ptr_add(self.ctrl, 16)
+            let prev = atomic_sub_i64(rp, 1)
+            if prev == 1 {
+                let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+                mutex_free(lk)
+                free_bytes(self.ctrl)
+            }
+        }
+        self.ctrl = u64_to_ptr(0)
+    }
+}
+
+// Generic bounded thread-safe MPSC ring-buffer channel.
+// Layout of ctrl (64 bytes):
+//   [0]=lock_ptr, [8]=buf_ptr, [16]=cap, [24]=head, [32]=tail, [40]=count, [48]=closed, [56]=refs
+pub struct Channel<T> {
+    pub ctrl: ptr
+}
+
+impl<T> Channel<T> {
+    pub fn new(capacity: i64) -> Channel<T>
+        effects [alloc, concurrent]
+    {
+        let mut cap = capacity
+        if cap < 2 { cap = 2 }
+        let ctrl = alloc_bytes(64)
+        let lk = mutex_new()
+        let esz = sizeof(T)
+        let buf = alloc_bytes(cap * esz)
+        unsafe {
+            ptr_write_u64(ctrl, 0, ptr_to_u64(lk))
+            ptr_write_u64(ctrl, 1, ptr_to_u64(buf))
+            ptr_write_u64(ctrl, 2, cap as u64)
+            ptr_write_u64(ctrl, 3, 0)
+            ptr_write_u64(ctrl, 4, 0)
+            ptr_write_u64(ctrl, 5, 0)
+            ptr_write_u64(ctrl, 6, 0)
+            ptr_write_u64(ctrl, 7, 1)
+        }
+        return Channel::<T> { ctrl: ctrl }
+    }
+
+    pub fn to_raw(&self) -> i64
+        effects [no_alloc]
+    {
+        return ptr_to_u64(self.ctrl) as i64
+    }
+
+    pub fn clone_handle(&self) -> Channel<T>
+        effects [no_alloc]
+    {
+        unsafe {
+            let rp = ptr_add(self.ctrl, 56)
+            let _ = atomic_add_i64(rp, 1)
+        }
+        return Channel::<T> { ctrl: self.ctrl }
+    }
+
+    pub fn from_raw(raw: i64) -> Channel<T>
+        effects [no_alloc]
+    {
+        return Channel::<T> { ctrl: u64_to_ptr(raw as u64) }
+    }
+
+    pub fn send(&self, val: T) -> bool
+        effects [concurrent]
+    {
+        loop {
+            let mut sent = false
+            let mut closed = false
+            unsafe {
+                let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+                mutex_lock(lk)
+                closed = ptr_read_u64(self.ctrl, 6) != 0
+                if !closed {
+                    let cap = ptr_read_u64(self.ctrl, 2) as i64
+                    let count = ptr_read_u64(self.ctrl, 5) as i64
+                    if count < cap {
+                        let buf = u64_to_ptr(ptr_read_u64(self.ctrl, 1))
+                        let tail = ptr_read_u64(self.ctrl, 4) as i64
+                        ptr_write::<T>(buf, tail, val)
+                        let mut next_tail = tail + 1
+                        if next_tail >= cap { next_tail = 0 }
+                        ptr_write_u64(self.ctrl, 4, next_tail as u64)
+                        ptr_write_u64(self.ctrl, 5, (count + 1) as u64)
+                        sent = true
+                    }
+                }
+                mutex_unlock(lk)
+            }
+            if closed { return false }
+            if sent { return true }
+            thread_yield()
+        }
+    }
+
+    pub fn try_recv(&self) -> Option<T>
+        effects [concurrent]
+    {
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            let count = ptr_read_u64(self.ctrl, 5) as i64
+            if count > 0 {
+                let buf = u64_to_ptr(ptr_read_u64(self.ctrl, 1))
+                let head = ptr_read_u64(self.ctrl, 3) as i64
+                let cap = ptr_read_u64(self.ctrl, 2) as i64
+                let item_val = ptr_read::<T>(buf, head)
+                let mut next_head = head + 1
+                if next_head >= cap { next_head = 0 }
+                ptr_write_u64(self.ctrl, 3, next_head as u64)
+                ptr_write_u64(self.ctrl, 5, (count - 1) as u64)
+                mutex_unlock(lk)
+                return Some(item_val)
+            }
+            mutex_unlock(lk)
+        }
+        return None
+    }
+
+    pub fn recv(&self) -> Option<T>
+        effects [concurrent]
+    {
+        loop {
+            let mut closed = false
+            unsafe {
+                let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+                mutex_lock(lk)
+                let count = ptr_read_u64(self.ctrl, 5) as i64
+                if count > 0 {
+                    let buf = u64_to_ptr(ptr_read_u64(self.ctrl, 1))
+                    let head = ptr_read_u64(self.ctrl, 3) as i64
+                    let cap = ptr_read_u64(self.ctrl, 2) as i64
+                    let item_val = ptr_read::<T>(buf, head)
+                    let mut next_head = head + 1
+                    if next_head >= cap { next_head = 0 }
+                    ptr_write_u64(self.ctrl, 3, next_head as u64)
+                    ptr_write_u64(self.ctrl, 5, (count - 1) as u64)
+                    mutex_unlock(lk)
+                    return Some(item_val)
+                }
+                closed = ptr_read_u64(self.ctrl, 6) != 0
+                mutex_unlock(lk)
+            }
+            if closed {
+                return None
+            }
+            thread_yield()
+        }
+    }
+
+    pub fn close(&self)
+        effects [concurrent]
+    {
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            ptr_write_u64(self.ctrl, 6, 1)
+            mutex_unlock(lk)
+        }
+    }
+
+    pub fn len(&self) -> i64
+        effects [concurrent]
+    {
+        let mut n: i64 = 0
+        unsafe {
+            let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+            mutex_lock(lk)
+            n = ptr_read_u64(self.ctrl, 5) as i64
+            mutex_unlock(lk)
+        }
+        return n
+    }
+}
+
+impl<T> Drop for Channel<T> {
+    fn drop(&mut self)
+        effects [alloc, concurrent]
+    {
+        if ptr_to_u64(self.ctrl) == 0 {
+            return
+        }
+        unsafe {
+            let rp = ptr_add(self.ctrl, 56)
+            let prev = atomic_sub_i64(rp, 1)
+            if prev == 1 {
+                let lk = u64_to_ptr(ptr_read_u64(self.ctrl, 0))
+                let buf = u64_to_ptr(ptr_read_u64(self.ctrl, 1))
+                mutex_free(lk)
+                free_bytes(buf)
+                free_bytes(self.ctrl)
+            }
+        }
+        self.ctrl = u64_to_ptr(0)
+    }
+}

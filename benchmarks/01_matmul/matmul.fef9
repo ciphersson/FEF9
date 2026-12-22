@@ -1,0 +1,40 @@
+module bench::matmul
+
+const N: i64 = 1024
+
+pub pure fn bench_matmul(a: ptr, b: ptr, out: ptr, n: i64)
+    effects [no_alloc]
+{
+    matmul_f64(a, b, out, n)
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let total: i64 = N * N
+    let bytes: i64 = total * 8
+    let a = alloc_bytes(bytes)
+    let b = alloc_bytes(bytes)
+    let out = alloc_bytes(bytes)
+
+    unsafe {
+        for i in 0..total {
+            ptr_write_f64(a, i, 1.0)
+            ptr_write_f64(b, i, 1.0)
+            ptr_write_f64(out, i, 0.0)
+        }
+    }
+
+    bench_matmul(a, b, out, N)
+
+    let mut res: f64 = 0.0
+    unsafe {
+        res = ptr_read_f64(out, 0)
+    }
+    print_f64(res)
+
+    free_bytes(a)
+    free_bytes(b)
+    free_bytes(out)
+    return 0
+}

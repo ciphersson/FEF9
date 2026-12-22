@@ -1,0 +1,415 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Type Checker & Builtin Signatures
+// Records resolved types on AST nodes (slot 7) and checks E0302..E0309.
+// ============================================================================
+
+pub fn tc_builtin_info(cx: &Compiler, sid: i64, out_arity: &mut i64, out_ret: &mut i64) -> bool
+    effects [no_alloc]
+{
+    if pool_eq_cstr(cx, sid, "alloc_bytes") { *out_arity = 1; *out_ret = TY_PTR; return true }
+    if pool_eq_cstr(cx, sid, "free_bytes") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "memcpy_bytes") { *out_arity = 3; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "memcmp_bytes") { *out_arity = 3; *out_ret = TY_I32; return true }
+    if pool_eq_cstr(cx, sid, "cstr_len") { *out_arity = 1; *out_ret = TY_I64; return true }
+    if pool_eq_cstr(cx, sid, "ptr_add") { *out_arity = 2; *out_ret = TY_PTR; return true }
+    if pool_eq_cstr(cx, sid, "ptr_to_u64") { *out_arity = 1; *out_ret = TY_U64; return true }
+    if pool_eq_cstr(cx, sid, "u64_to_ptr") { *out_arity = 1; *out_ret = TY_PTR; return true }
+    if pool_eq_cstr(cx, sid, "ptr_read_u8") { *out_arity = 2; *out_ret = TY_U8; return true }
+    if pool_eq_cstr(cx, sid, "ptr_write_u8") { *out_arity = 3; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "ptr_read_u32") { *out_arity = 2; *out_ret = TY_U32; return true }
+    if pool_eq_cstr(cx, sid, "ptr_write_u32") { *out_arity = 3; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "ptr_read_u64") { *out_arity = 2; *out_ret = TY_U64; return true }
+    if pool_eq_cstr(cx, sid, "ptr_write_u64") { *out_arity = 3; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "ptr_read_f64") { *out_arity = 2; *out_ret = TY_F64; return true }
+    if pool_eq_cstr(cx, sid, "ptr_write_f64") { *out_arity = 3; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "mmio_read32") { *out_arity = 1; *out_ret = TY_U32; return true }
+    if pool_eq_cstr(cx, sid, "mmio_write32") { *out_arity = 2; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "mmio_read8") { *out_arity = 1; *out_ret = TY_U8; return true }
+    if pool_eq_cstr(cx, sid, "mmio_write8") { *out_arity = 2; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "nop") { *out_arity = 0; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "wfe") { *out_arity = 0; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "print_str") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "println_str") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "print_i64") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "print_u64") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "print_f64") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    if pool_eq_cstr(cx, sid, "print_hex") { *out_arity = 1; *out_ret = TY_VOID; return true }
+    return false
+}
+
+pub fn tc_expr(cx: &mut Compiler, id: i64) -> i64
+    effects [alloc, io]
+{
+    if id < 0 { return TY_VOID }
+    let kind = nd_get(cx, id, 0)
+    let ln = nd_get(cx, id, 1)
+    let cl = nd_get(cx, id, 2)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_INT {
+        nd_set(cx, id, 7, TY_I64)
+        return TY_I64
+    }
+    if kind == NK_FLOAT {
+        nd_set(cx, id, 7, TY_F64)
+        return TY_F64
+    }
+    if kind == NK_BOOL {
+        nd_set(cx, id, 7, TY_BOOL)
+        return TY_BOOL
+    }
+    if kind == NK_STR {
+        nd_set(cx, id, 7, TY_PTR)
+        return TY_PTR
+    }
+    if kind == NK_IDENT {
+        let li = find_local(cx, a)
+        if li >= 0 {
+            let t = local_get(cx, li, 1)
+            nd_set(cx, id, 7, t)
+            return t
+        }
+        let ci = find_const(cx, a)
+        if ci >= 0 {
+            let mut t: i64 = 0
+            unsafe { t = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 1) as i64 }
+            nd_set(cx, id, 7, t)
+            return t
+        }
+        let sti = find_static(cx, a)
+        if sti >= 0 {
+            let mut t: i64 = 0
+            unsafe { t = ptr_read_u64(cx.statics, sti * STATIC_STRIDE + 1) as i64 }
+            nd_set(cx, id, 7, t)
+            return t
+        }
+        emit_err_name(cx, "E0302", ln, cl, "Undefined variable", a)
+        nd_set(cx, id, 7, TY_UNKNOWN)
+        return TY_UNKNOWN
+    }
+    if kind == NK_UNARY {
+        let it = tc_expr(cx, b)
+        if a == TK_AMP || a == TK_MUT {
+            if ty_is_struct_val(it) {
+                let rt = TY_REF_STRUCT_BASE + (it - TY_STRUCT_BASE)
+                nd_set(cx, id, 7, rt)
+                return rt
+            }
+            if it != TY_UNKNOWN {
+                let rt = TY_REF_BASE + it
+                nd_set(cx, id, 7, rt)
+                return rt
+            }
+            nd_set(cx, id, 7, TY_PTR)
+            return TY_PTR
+        }
+        if a == TK_STAR {
+            if ty_is_struct_ref(it) {
+                let vt = TY_STRUCT_BASE + (it - TY_REF_STRUCT_BASE)
+                nd_set(cx, id, 7, vt)
+                return vt
+            }
+            if it >= TY_REF_BASE {
+                let vt = it - TY_REF_BASE
+                nd_set(cx, id, 7, vt)
+                return vt
+            }
+            if it >= TY_PTR_BASE && it < TY_REF_BASE {
+                let vt = it - TY_PTR_BASE
+                nd_set(cx, id, 7, vt)
+                return vt
+            }
+            nd_set(cx, id, 7, TY_I64)
+            return TY_I64
+        }
+        if a == TK_BANG {
+            if it == TY_BOOL {
+                nd_set(cx, id, 7, TY_BOOL)
+                return TY_BOOL
+            }
+            nd_set(cx, id, 7, it)
+            return it
+        }
+        nd_set(cx, id, 7, it)
+        return it
+    }
+    if kind == NK_CAST {
+        let _ = tc_expr(cx, a)
+        nd_set(cx, id, 7, b)
+        return b
+    }
+    if kind == NK_BIN {
+        let lt = tc_expr(cx, b)
+        let rt = tc_expr(cx, c)
+        if a == TK_EQEQ || a == TK_BANGEQ || a == TK_LT || a == TK_LTEQ || a == TK_GT || a == TK_GTEQ || a == TK_AMPAMP || a == TK_PIPEPIPE {
+            nd_set(cx, id, 7, TY_BOOL)
+            return TY_BOOL
+        }
+        if ty_is_float(lt) || ty_is_float(rt) {
+            let mut ft = TY_F64
+            if lt == TY_F32 && rt == TY_F32 { ft = TY_F32 }
+            nd_set(cx, id, 7, ft)
+            return ft
+        }
+        let mut res_t = lt
+        if lt == TY_I64 && ty_is_int(rt) && rt != TY_I64 {
+            res_t = rt
+        } else if ty_is_int(lt) && ty_is_int(rt) && ty_bits(rt) > ty_bits(lt) {
+            res_t = rt
+        }
+        nd_set(cx, id, 7, res_t)
+        return res_t
+    }
+    if kind == NK_CALL {
+        let mut k: i64 = 0
+        while k < c {
+            let _ = tc_expr(cx, kid_get(cx, b + k))
+            k += 1
+        }
+        let mut ba: i64 = 0
+        let mut br: i64 = 0
+        if tc_builtin_info(cx, a, &mut ba, &mut br) {
+            if c != ba {
+                emit_err_name(cx, "E0304", ln, cl, "Wrong argument count calling builtin", a)
+            }
+            nd_set(cx, id, 7, br)
+            return br
+        }
+        let fi = find_fn(cx, a)
+        if fi < 0 {
+            emit_err_name(cx, "E0303", ln, cl, "Undefined function", a)
+            nd_set(cx, id, 7, TY_UNKNOWN)
+            return TY_UNKNOWN
+        }
+        let expected = fn_get(cx, fi, 2)
+        if c != expected {
+            emit_err_name(cx, "E0304", ln, cl, "Wrong argument count calling", a)
+        }
+        let rty = fn_get(cx, fi, 3)
+        nd_set(cx, id, 7, rty)
+        return rty
+    }
+    if kind == NK_METHOD {
+        let bt = tc_expr(cx, a)
+        let mut k: i64 = 0
+        while k < d {
+            let _ = tc_expr(cx, kid_get(cx, c + k))
+            k += 1
+        }
+        let mut sidx: i64 = -1
+        if ty_is_struct_val(bt) { sidx = bt - TY_STRUCT_BASE }
+        else if ty_is_struct_ref(bt) { sidx = bt - TY_REF_STRUCT_BASE }
+        if sidx >= 0 {
+            let mut sname_sid: i64 = 0
+            unsafe { sname_sid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+            let ms = pool_join3(cx, pool_ptr(cx, sname_sid), "__", pool_ptr(cx, b))
+            let fi = find_fn(cx, ms)
+            if fi >= 0 {
+                let rty = fn_get(cx, fi, 3)
+                nd_set(cx, id, 7, rty)
+                return rty
+            }
+        }
+        emit_err_name(cx, "E0303", ln, cl, "Undefined method", b)
+        nd_set(cx, id, 7, TY_UNKNOWN)
+        return TY_UNKNOWN
+    }
+    if kind == NK_FIELD {
+        let bt = tc_expr(cx, a)
+        let mut sidx: i64 = -1
+        if ty_is_struct_val(bt) { sidx = bt - TY_STRUCT_BASE }
+        else if ty_is_struct_ref(bt) { sidx = bt - TY_REF_STRUCT_BASE }
+        if sidx < 0 {
+            emit_err_name(cx, "E0306", ln, cl, "Field access on non-struct value for", b)
+            nd_set(cx, id, 7, TY_UNKNOWN)
+            return TY_UNKNOWN
+        }
+        let fidx = find_struct_field(cx, sidx, b)
+        if fidx < 0 {
+            emit_err_name(cx, "E0306", ln, cl, "Unknown struct field", b)
+            nd_set(cx, id, 7, TY_UNKNOWN)
+            return TY_UNKNOWN
+        }
+        let ft = field_ty(cx, fidx)
+        nd_set(cx, id, 7, ft)
+        return ft
+    }
+    if kind == NK_INDEX {
+        let bt = tc_expr(cx, a)
+        let _ = tc_expr(cx, b)
+        if ty_is_array(bt) {
+            let et = arr_elem_ty(cx, bt)
+            nd_set(cx, id, 7, et)
+            return et
+        }
+        if bt >= TY_PTR_BASE && bt < TY_REF_BASE {
+            let et = bt - TY_PTR_BASE
+            nd_set(cx, id, 7, et)
+            return et
+        }
+        nd_set(cx, id, 7, TY_U8)
+        return TY_U8
+    }
+    if kind == NK_STRUCT_INIT {
+        let sidx = find_struct(cx, a)
+        if sidx < 0 {
+            emit_err_name(cx, "E0306", ln, cl, "Unknown struct", a)
+            nd_set(cx, id, 7, TY_UNKNOWN)
+            return TY_UNKNOWN
+        }
+        let mut k: i64 = 0
+        while k < c {
+            let fsid = kid_get(cx, b + k * 2)
+            let vexp = kid_get(cx, b + k * 2 + 1)
+            let _ = tc_expr(cx, vexp)
+            if find_struct_field(cx, sidx, fsid) < 0 {
+                emit_err_name(cx, "E0306", ln, cl, "Unknown field in struct literal", fsid)
+            }
+            k += 1
+        }
+        let st = TY_STRUCT_BASE + sidx
+        nd_set(cx, id, 7, st)
+        return st
+    }
+    if kind == NK_ARR_REPEAT {
+        let et = tc_expr(cx, a)
+        let at = arr_type_intern(cx, et, b)
+        nd_set(cx, id, 7, at)
+        return at
+    }
+    if kind == NK_ARR_LIT {
+        let mut et = TY_I64
+        let mut k: i64 = 0
+        while k < b {
+            let t = tc_expr(cx, kid_get(cx, a + k))
+            if k == 0 { et = t }
+            k += 1
+        }
+        let at = arr_type_intern(cx, et, b)
+        nd_set(cx, id, 7, at)
+        return at
+    }
+    return TY_UNKNOWN
+}
+
+pub fn tc_stmt(cx: &mut Compiler, id: i64)
+    effects [alloc, io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let ln = nd_get(cx, id, 1)
+    let cl = nd_get(cx, id, 2)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_BLOCK {
+        scope_push(cx)
+        let mut k: i64 = 0
+        while k < b {
+            tc_stmt(cx, kid_get(cx, a + k))
+            k += 1
+        }
+        scope_pop(cx)
+        return
+    }
+    if kind == NK_LET {
+        let mut ty = c
+        if d >= 0 {
+            let it = tc_expr(cx, d)
+            if ty == TY_UNKNOWN { ty = it }
+        }
+        if ty == TY_UNKNOWN { ty = TY_I64 }
+        nd_set(cx, id, 7, ty)
+        let _ = local_push(cx, a, ty, b, 0)
+        return
+    }
+    if kind == NK_ASSIGN {
+        let _ = tc_expr(cx, a)
+        let _ = tc_expr(cx, b)
+        let lk = nd_get(cx, a, 0)
+        if lk == NK_IDENT {
+            let name_sid = nd_get(cx, a, 3)
+            let li = find_local(cx, name_sid)
+            if li >= 0 && local_get(cx, li, 2) == 0 {
+                emit_err_name(cx, "E0308", ln, cl, "Cannot assign to immutable variable", name_sid)
+            }
+        }
+        return
+    }
+    if kind == NK_IF {
+        let _ = tc_expr(cx, a)
+        tc_stmt(cx, b)
+        if c >= 0 { tc_stmt(cx, c) }
+        return
+    }
+    if kind == NK_WHILE {
+        let _ = tc_expr(cx, a)
+        tc_stmt(cx, b)
+        return
+    }
+    if kind == NK_FOR {
+        let _ = tc_expr(cx, b)
+        let _ = tc_expr(cx, c)
+        scope_push(cx)
+        let _ = local_push(cx, a, TY_I64, 0, 0)
+        tc_stmt(cx, d)
+        scope_pop(cx)
+        return
+    }
+    if kind == NK_LOOP {
+        tc_stmt(cx, a)
+        return
+    }
+    if kind == NK_RETURN {
+        if a >= 0 {
+            let rt = tc_expr(cx, a)
+            if cx.cur_ret_ty == TY_VOID && rt != TY_VOID && rt != TY_UNKNOWN {
+                emit_err(cx, "E0309", ln, cl, "Returning a value from a void function")
+            }
+        } else {
+            if cx.cur_ret_ty != TY_VOID && cx.cur_ret_ty != TY_UNKNOWN {
+                emit_err(cx, "E0309", ln, cl, "Missing return value in non-void function")
+            }
+        }
+        return
+    }
+    if kind == NK_EXPR_STMT {
+        let _ = tc_expr(cx, a)
+        return
+    }
+}
+
+pub fn typecheck_program(cx: &mut Compiler)
+    effects [alloc, io]
+{
+    let n = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let is_ext = fn_get(cx, i, 6)
+        if is_ext != 0 { i += 1; continue }
+        cx.locals_len = 0
+        cx.scope_len = 0
+        cx.cur_fn_idx = i
+        cx.cur_ret_ty = fn_get(cx, i, 3)
+        let pstart = fn_get(cx, i, 1)
+        let pcnt = fn_get(cx, i, 2)
+        let mut p: i64 = 0
+        while p < pcnt {
+            let psid = param_get(cx, pstart + p, 0)
+            let pty = param_get(cx, pstart + p, 1)
+            let pmut = param_get(cx, pstart + p, 2)
+            let _ = local_push(cx, psid, pty, pmut, 0)
+            p += 1
+        }
+        let body = fn_get(cx, i, 8)
+        tc_stmt(cx, body)
+        i += 1
+    }
+}

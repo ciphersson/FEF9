@@ -1,0 +1,176 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Effect System Checker
+// Enforces E0501 (bare-mode forbidden), E0503 (missing effect), E0504 (pure).
+// ============================================================================
+
+pub fn eff_check_mask(cx: &mut Compiler, need: i64, ln: i64, cl: i64, what: ptr)
+    effects [io]
+{
+    if need == 0 { return }
+    if cx.cur_is_pure != 0 {
+        emit_err(cx, "E0504", ln, cl, what)
+        return
+    }
+    if (cx.cur_eff_mask & need) != need {
+        emit_err(cx, "E0503", ln, cl, what)
+    }
+}
+
+pub fn eff_builtin_mask(cx: &Compiler, sid: i64) -> i64
+    effects [no_alloc]
+{
+    if pool_eq_cstr(cx, sid, "alloc_bytes") || pool_eq_cstr(cx, sid, "free_bytes") { return EFF_ALLOC }
+    if pool_eq_cstr(cx, sid, "mmio_read32") || pool_eq_cstr(cx, sid, "mmio_write32") || pool_eq_cstr(cx, sid, "mmio_read8") || pool_eq_cstr(cx, sid, "mmio_write8") { return EFF_HW_IO }
+    if pool_eq_cstr(cx, sid, "print_str") || pool_eq_cstr(cx, sid, "println_str") || pool_eq_cstr(cx, sid, "print_i64") || pool_eq_cstr(cx, sid, "print_u64") || pool_eq_cstr(cx, sid, "print_f64") || pool_eq_cstr(cx, sid, "print_hex") { return EFF_IO }
+    return 0
+}
+
+pub fn eff_expr(cx: &mut Compiler, id: i64)
+    effects [alloc, io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let ln = nd_get(cx, id, 1)
+    let cl = nd_get(cx, id, 2)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_IDENT {
+        if find_static(cx, a) >= 0 {
+            let mut sm: i64 = 0
+            let sti = find_static(cx, a)
+            unsafe { sm = ptr_read_u64(cx.statics, sti * STATIC_STRIDE + 2) as i64 }
+            if sm != 0 {
+                eff_check_mask(cx, EFF_MUT_GLOBAL, ln, cl, "Access to `static mut` requires `effects [mut_global]`")
+            }
+        }
+        return
+    }
+    if kind == NK_UNARY { eff_expr(cx, b); return }
+    if kind == NK_CAST { eff_expr(cx, a); return }
+    if kind == NK_BIN { eff_expr(cx, b); eff_expr(cx, c); return }
+    if kind == NK_CALL {
+        let mut k: i64 = 0
+        while k < c { eff_expr(cx, kid_get(cx, b + k)); k += 1 }
+        let bm = eff_builtin_mask(cx, a)
+        if bm != 0 {
+            eff_check_mask(cx, bm, ln, cl, "Caller is missing required effect for builtin call")
+            return
+        }
+        let fi = find_fn(cx, a)
+        if fi >= 0 {
+            let need = fn_get(cx, fi, 4)
+            eff_check_mask(cx, need, ln, cl, "Caller is missing required callee effect")
+        }
+        return
+    }
+    if kind == NK_METHOD {
+        eff_expr(cx, a)
+        let mut k: i64 = 0
+        while k < d { eff_expr(cx, kid_get(cx, c + k)); k += 1 }
+        let bt = nd_get(cx, a, 7)
+        let mut sidx: i64 = -1
+        if ty_is_struct_val(bt) { sidx = bt - TY_STRUCT_BASE }
+        else if ty_is_struct_ref(bt) { sidx = bt - TY_REF_STRUCT_BASE }
+        if sidx >= 0 {
+            let mut sname_sid: i64 = 0
+            unsafe { sname_sid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+            let ms = pool_join3(cx, pool_ptr(cx, sname_sid), "__", pool_ptr(cx, b))
+            let fi = find_fn(cx, ms)
+            if fi >= 0 {
+                eff_check_mask(cx, fn_get(cx, fi, 4), ln, cl, "Caller is missing required method effect")
+            }
+        }
+        return
+    }
+    if kind == NK_FIELD { eff_expr(cx, a); return }
+    if kind == NK_INDEX { eff_expr(cx, a); eff_expr(cx, b); return }
+    if kind == NK_STRUCT_INIT {
+        let mut k: i64 = 0
+        while k < c { eff_expr(cx, kid_get(cx, b + k * 2 + 1)); k += 1 }
+        return
+    }
+    if kind == NK_ARR_REPEAT { eff_expr(cx, a); return }
+    if kind == NK_ARR_LIT {
+        let mut k: i64 = 0
+        while k < b { eff_expr(cx, kid_get(cx, a + k)); k += 1 }
+        return
+    }
+}
+
+pub fn eff_stmt(cx: &mut Compiler, id: i64)
+    effects [alloc, io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_BLOCK {
+        let mut k: i64 = 0
+        while k < b { eff_stmt(cx, kid_get(cx, a + k)); k += 1 }
+        return
+    }
+    if kind == NK_LET {
+        if d >= 0 { eff_expr(cx, d) }
+        return
+    }
+    if kind == NK_ASSIGN {
+        eff_expr(cx, a)
+        eff_expr(cx, b)
+        return
+    }
+    if kind == NK_IF {
+        eff_expr(cx, a)
+        eff_stmt(cx, b)
+        if c >= 0 { eff_stmt(cx, c) }
+        return
+    }
+    if kind == NK_WHILE {
+        eff_expr(cx, a)
+        eff_stmt(cx, b)
+        return
+    }
+    if kind == NK_FOR {
+        eff_expr(cx, b)
+        eff_expr(cx, c)
+        eff_stmt(cx, d)
+        return
+    }
+    if kind == NK_LOOP { eff_stmt(cx, a); return }
+    if kind == NK_RETURN { if a >= 0 { eff_expr(cx, a) }; return }
+    if kind == NK_EXPR_STMT { eff_expr(cx, a); return }
+}
+
+pub fn effcheck_program(cx: &mut Compiler)
+    effects [alloc, io]
+{
+    if cx.mode == MODE_BARE && cx.has_std_import != 0 {
+        emit_err(cx, "E0501", 1, 1, "Bare-metal `--mode=bare` forbids `use std::...` imports")
+    }
+    let n = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        if fn_get(cx, i, 6) != 0 { i += 1; continue }
+        let mask = fn_get(cx, i, 4)
+        let is_pure = fn_get(cx, i, 5)
+        let ln = fn_get(cx, i, 9)
+        let cl = fn_get(cx, i, 10)
+        if cx.mode == MODE_BARE && (mask & EFF_BARE_FORBIDDEN) != 0 {
+            emit_err(cx, "E0501", ln, cl, "Bare-metal `--mode=bare` forbids OS effects (`io`/`alloc`/`ffi`/etc.)")
+        }
+        if is_pure != 0 && mask != 0 {
+            emit_err(cx, "E0504", ln, cl, "`pure fn` cannot declare impure effects")
+        }
+        cx.cur_eff_mask = mask
+        cx.cur_is_pure = is_pure
+        eff_stmt(cx, fn_get(cx, i, 8))
+        i += 1
+    }
+}

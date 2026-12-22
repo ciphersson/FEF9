@@ -1,0 +1,16 @@
+// SPEC: 3.5
+// EXPECT: FAIL E0306
+// MODE: managed
+// STAGE2: yes
+module conf::e0306
+
+struct Pt {
+    x: i64
+}
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    let p = Pt { x: 1 }
+    return p.nope
+}

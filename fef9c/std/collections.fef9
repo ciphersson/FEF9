@@ -1,0 +1,392 @@
+module std::collections
+
+// Owned core collections with deterministic Drop (RAII).
+// Built purely in FEF9 using monomorphized generics and low-level allocator builtins.
+
+pub struct Box<T> {
+    pub raw: ptr
+}
+
+impl<T> Box<T> {
+    pub fn new(val: T) -> Box<T>
+        effects [alloc]
+    {
+        let sz = sizeof(T)
+        let mut alloc_sz = sz
+        if alloc_sz < 1 { alloc_sz = 1 }
+        let p = alloc_bytes(alloc_sz)
+        unsafe {
+            ptr_write::<T>(p, 0, val)
+        }
+        return Box::<T> { raw: p }
+    }
+
+    pub fn get(&self) -> T
+        effects [no_alloc]
+    {
+        unsafe {
+            return ptr_read::<T>(self.raw, 0)
+        }
+    }
+
+    pub fn set(&mut self, val: T)
+        effects [no_alloc]
+    {
+        unsafe {
+            ptr_write::<T>(self.raw, 0, val)
+        }
+    }
+
+    pub fn as_ptr(&self) -> ptr
+        effects [no_alloc]
+    {
+        return self.raw
+    }
+}
+
+impl<T> Drop for Box<T> {
+    pub fn drop(&mut self)
+        effects [alloc]
+    {
+        if ptr_to_u64(self.raw) != 0 {
+            unsafe {
+                free_bytes(self.raw)
+            }
+            self.raw = u64_to_ptr(0)
+        }
+    }
+}
+
+pub struct Vec<T> {
+    pub data: ptr,
+    pub len: i64,
+    pub cap: i64
+}
+
+impl<T> Vec<T> {
+    pub fn new() -> Vec<T>
+        effects [no_alloc]
+    {
+        return Vec::<T> { data: u64_to_ptr(0), len: 0, cap: 0 }
+    }
+
+    pub fn with_capacity(cap: i64) -> Vec<T>
+        effects [alloc]
+    {
+        let mut c = cap
+        if c < 4 { c = 4 }
+        let esz = sizeof(T)
+        let buf = alloc_bytes(c * esz)
+        return Vec::<T> { data: buf, len: 0, cap: c }
+    }
+
+    pub fn len(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.len
+    }
+
+    pub fn is_empty(&self) -> bool
+        effects [no_alloc]
+    {
+        return self.len == 0
+    }
+
+    pub fn clear(&mut self)
+        effects [no_alloc]
+    {
+        self.len = 0
+    }
+
+    pub fn reserve(&mut self, extra: i64)
+        effects [alloc]
+    {
+        let need = self.len + extra
+        if need <= self.cap { return }
+        let mut new_cap = self.cap * 2
+        if new_cap < 4 { new_cap = 4 }
+        while new_cap < need {
+            new_cap = new_cap * 2
+        }
+        let esz = sizeof(T)
+        let new_buf = alloc_bytes(new_cap * esz)
+        unsafe {
+            if self.len > 0 {
+                memcpy_bytes(new_buf, self.data, self.len * esz)
+            }
+            if self.cap > 0 {
+                free_bytes(self.data)
+            }
+        }
+        self.data = new_buf
+        self.cap = new_cap
+    }
+
+    pub fn push(&mut self, val: T)
+        effects [alloc]
+    {
+        self.reserve(1)
+        unsafe {
+            ptr_write::<T>(self.data, self.len, val)
+        }
+        self.len += 1
+    }
+
+    pub fn pop(&mut self) -> Option<T>
+        effects [no_alloc]
+    {
+        if self.len == 0 {
+            return None
+        }
+        self.len -= 1
+        unsafe {
+            return Some(ptr_read::<T>(self.data, self.len))
+        }
+    }
+
+    pub fn get(&self, idx: i64) -> Option<T>
+        effects [no_alloc]
+    {
+        if idx < 0 || idx >= self.len {
+            return None
+        }
+        unsafe {
+            return Some(ptr_read::<T>(self.data, idx))
+        }
+    }
+
+    pub fn set(&mut self, idx: i64, val: T)
+        effects [no_alloc]
+    {
+        if idx >= 0 && idx < self.len {
+            unsafe {
+                ptr_write::<T>(self.data, idx, val)
+            }
+        }
+    }
+
+    pub fn as_slice(&self) -> &[T]
+        effects [no_alloc]
+    {
+        return slice_from_raw::<T>(self.data, self.len)
+    }
+}
+
+impl<T> Drop for Vec<T> {
+    pub fn drop(&mut self)
+        effects [alloc]
+    {
+        if self.cap > 0 {
+            unsafe {
+                free_bytes(self.data)
+            }
+            self.data = u64_to_ptr(0)
+            self.len = 0
+            self.cap = 0
+        }
+    }
+}
+
+// Slot states for open-addressed HashMap: 0 = Empty, 1 = Occupied, 2 = Tombstone
+pub struct HashMap<K, V> {
+    pub states: ptr,
+    pub keys: ptr,
+    pub vals: ptr,
+    pub len: i64,
+    pub cap: i64
+}
+
+impl<K, V> HashMap<K, V> {
+    pub fn new() -> HashMap<K, V>
+        effects [no_alloc]
+    {
+        return HashMap::<K, V> {
+            states: u64_to_ptr(0),
+            keys: u64_to_ptr(0),
+            vals: u64_to_ptr(0),
+            len: 0,
+            cap: 0
+        }
+    }
+
+    pub fn len(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.len
+    }
+
+    pub fn grow(&mut self, new_cap: i64)
+        effects [alloc]
+    {
+        let ksz = sizeof(K)
+        let vsz = sizeof(V)
+        let new_states = alloc_bytes(new_cap)
+        let new_keys = alloc_bytes(new_cap * ksz)
+        let new_vals = alloc_bytes(new_cap * vsz)
+        let old_states = self.states
+        let old_keys = self.keys
+        let old_vals = self.vals
+        let old_cap = self.cap
+        let mask = (new_cap - 1) as u64
+
+        let mut i: i64 = 0
+        while i < old_cap {
+            let mut st: u8 = 0
+            unsafe { st = ptr_read_u8(old_states, i) }
+            if st == 1 {
+                unsafe {
+                    let mut k: K = ptr_read::<K>(old_keys, i)
+                    let mut v: V = ptr_read::<V>(old_vals, i)
+                    let h = hash_key::<K>(&k)
+                    let mut slot = (h & mask) as i64
+                    loop {
+                        let nst = ptr_read_u8(new_states, slot)
+                        if nst == 0 {
+                            ptr_write_u8(new_states, slot, 1)
+                            ptr_write::<K>(new_keys, slot, k)
+                            ptr_write::<V>(new_vals, slot, v)
+                            break
+                        }
+                        slot = ((slot + 1) as u64 & mask) as i64
+                    }
+                }
+            }
+            i += 1
+        }
+        if old_cap > 0 {
+            unsafe {
+                free_bytes(old_states)
+                free_bytes(old_keys)
+                free_bytes(old_vals)
+            }
+        }
+        self.states = new_states
+        self.keys = new_keys
+        self.vals = new_vals
+        self.cap = new_cap
+    }
+
+    pub fn insert(&mut self, key: K, val: V)
+        effects [alloc]
+    {
+        if self.cap == 0 {
+            self.grow(16)
+        } else if (self.len + 1) * 10 >= self.cap * 7 {
+            self.grow(self.cap * 2)
+        }
+        let mask = (self.cap - 1) as u64
+        let h = hash_key::<K>(&key)
+        let mut slot = (h & mask) as i64
+        let mut first_tomb: i64 = -1
+        loop {
+            let mut st: u8 = 0
+            unsafe { st = ptr_read_u8(self.states, slot) }
+            if st == 0 {
+                let mut target: i64 = slot
+                if first_tomb >= 0 {
+                    target = first_tomb
+                }
+                unsafe {
+                    ptr_write_u8(self.states, target, 1)
+                    ptr_write::<K>(self.keys, target, key)
+                    ptr_write::<V>(self.vals, target, val)
+                }
+                self.len += 1
+                return
+            }
+            if st == 2 && first_tomb < 0 {
+                first_tomb = slot
+            } else if st == 1 {
+                unsafe {
+                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
+                    if eq_key::<K>(&cur_k, &key) {
+                        ptr_write::<V>(self.vals, slot, val)
+                        return
+                    }
+                }
+            }
+            slot = ((slot + 1) as u64 & mask) as i64
+        }
+    }
+
+    pub fn get(&self, key: K) -> Option<V>
+        effects [no_alloc]
+    {
+        if self.cap == 0 { return None }
+        let mask = (self.cap - 1) as u64
+        let h = hash_key::<K>(&key)
+        let mut slot = (h & mask) as i64
+        let mut probes: i64 = 0
+        while probes < self.cap {
+            let mut st: u8 = 0
+            unsafe { st = ptr_read_u8(self.states, slot) }
+            if st == 0 { return None }
+            if st == 1 {
+                unsafe {
+                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
+                    if eq_key::<K>(&cur_k, &key) {
+                        return Some(ptr_read::<V>(self.vals, slot))
+                    }
+                }
+            }
+            slot = ((slot + 1) as u64 & mask) as i64
+            probes += 1
+        }
+        return None
+    }
+
+    pub fn contains_key(&self, key: K) -> bool
+        effects [no_alloc]
+    {
+        let r = self.get(key)
+        return r.is_some()
+    }
+
+    pub fn remove(&mut self, key: K) -> Option<V>
+        effects [no_alloc]
+    {
+        if self.cap == 0 { return None }
+        let mask = (self.cap - 1) as u64
+        let h = hash_key::<K>(&key)
+        let mut slot = (h & mask) as i64
+        let mut probes: i64 = 0
+        while probes < self.cap {
+            let mut st: u8 = 0
+            unsafe { st = ptr_read_u8(self.states, slot) }
+            if st == 0 { return None }
+            if st == 1 {
+                unsafe {
+                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
+                    if eq_key::<K>(&cur_k, &key) {
+                        let v: V = ptr_read::<V>(self.vals, slot)
+                        ptr_write_u8(self.states, slot, 2)
+                        self.len -= 1
+                        return Some(v)
+                    }
+                }
+            }
+            slot = ((slot + 1) as u64 & mask) as i64
+            probes += 1
+        }
+        return None
+    }
+}
+
+impl<K, V> Drop for HashMap<K, V> {
+    pub fn drop(&mut self)
+        effects [alloc]
+    {
+        if self.cap > 0 {
+            unsafe {
+                free_bytes(self.states)
+                free_bytes(self.keys)
+                free_bytes(self.vals)
+            }
+            self.states = u64_to_ptr(0)
+            self.keys = u64_to_ptr(0)
+            self.vals = u64_to_ptr(0)
+            self.len = 0
+            self.cap = 0
+        }
+    }
+}

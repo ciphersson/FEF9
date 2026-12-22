@@ -1,0 +1,64 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "FEF9: Check",
+      "type": "shell",
+      "command": "fef9c",
+      "args": [
+        "check",
+        "${file}"
+      ],
+      "problemMatcher": "$fef9c",
+      "group": "build"
+    },
+    {
+      "label": "FEF9: Lint",
+      "type": "shell",
+      "command": "fef9c",
+      "args": [
+        "lint",
+        "${file}"
+      ],
+      "problemMatcher": "$fef9c"
+    },
+    {
+      "label": "FEF9: Test (--check-ub)",
+      "type": "shell",
+      "command": "fef9c",
+      "args": [
+        "test",
+        "${file}",
+        "--check-ub"
+      ],
+      "group": "test"
+    },
+    {
+      "label": "FEF9: Build Release",
+      "type": "shell",
+      "command": "fef9c",
+      "args": [
+        "build",
+        "${file}",
+        "--release"
+      ],
+      "group": "build"
+    },
+    {
+      "label": "FEF9: Build Pi 4 Bare-Metal Kernel",
+      "type": "shell",
+      "command": "fef9c",
+      "args": [
+        "build",
+        "${workspaceFolder}/kernel/hello_rpi4.fef9",
+        "--mode=bare",
+        "--release",
+        "--linker-script=${workspaceFolder}/kernel/rpi4_linker.ld",
+        "--raw-bin=${workspaceFolder}/kernel/kernel8.img",
+        "-o",
+        "${workspaceFolder}/kernel/hello_rpi4.elf"
+      ],
+      "group": "build"
+    }
+  ]
+}

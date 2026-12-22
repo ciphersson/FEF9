@@ -1,0 +1,984 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Recursive-Descent & Precedence Parser
+// Parses the full FEF9 subset used by both compiler/ and kernel/hello_rpi4.fef9
+// ============================================================================
+
+pub fn p_peek(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return tok_kind_at(cx, cx.tok_pos)
+}
+
+pub fn p_peek_at(cx: &Compiler, off: i64) -> i64
+    effects [no_alloc]
+{
+    return tok_kind_at(cx, cx.tok_pos + off)
+}
+
+pub fn p_val(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return tok_val_at(cx, cx.tok_pos)
+}
+
+pub fn p_line(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return tok_line_at(cx, cx.tok_pos)
+}
+
+pub fn p_col(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return tok_col_at(cx, cx.tok_pos)
+}
+
+pub fn p_adv(cx: &mut Compiler)
+    effects [no_alloc]
+{
+    if cx.tok_pos < tok_count(cx) {
+        cx.tok_pos += 1
+    }
+}
+
+pub fn p_skip_nl(cx: &mut Compiler)
+    effects [no_alloc]
+{
+    while p_peek(cx) == TK_NEWLINE {
+        p_adv(cx)
+    }
+}
+
+pub fn p_skip_sep(cx: &mut Compiler)
+    effects [no_alloc]
+{
+    while p_peek(cx) == TK_NEWLINE || p_peek(cx) == TK_SEMI {
+        p_adv(cx)
+    }
+}
+
+pub fn p_eat(cx: &mut Compiler, kind: i64) -> bool
+    effects [no_alloc]
+{
+    if p_peek(cx) == kind {
+        p_adv(cx)
+        return true
+    }
+    return false
+}
+
+pub fn p_expect(cx: &mut Compiler, kind: i64, msg: ptr) -> bool
+    effects [io]
+{
+    if p_peek(cx) == kind {
+        p_adv(cx)
+        return true
+    }
+    emit_err(cx, "E0201", p_line(cx), p_col(cx), msg)
+    return false
+}
+
+pub fn p_resolve_type_name(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    if pool_eq_cstr(cx, name_sid, "void") { return TY_VOID }
+    if pool_eq_cstr(cx, name_sid, "bool") { return TY_BOOL }
+    if pool_eq_cstr(cx, name_sid, "i8") { return TY_I8 }
+    if pool_eq_cstr(cx, name_sid, "i16") { return TY_I16 }
+    if pool_eq_cstr(cx, name_sid, "i32") { return TY_I32 }
+    if pool_eq_cstr(cx, name_sid, "i64") { return TY_I64 }
+    if pool_eq_cstr(cx, name_sid, "isize") { return TY_I64 }
+    if pool_eq_cstr(cx, name_sid, "u8") { return TY_U8 }
+    if pool_eq_cstr(cx, name_sid, "u16") { return TY_U16 }
+    if pool_eq_cstr(cx, name_sid, "u32") { return TY_U32 }
+    if pool_eq_cstr(cx, name_sid, "u64") { return TY_U64 }
+    if pool_eq_cstr(cx, name_sid, "usize") { return TY_U64 }
+    if pool_eq_cstr(cx, name_sid, "f32") { return TY_F32 }
+    if pool_eq_cstr(cx, name_sid, "f64") { return TY_F64 }
+    if pool_eq_cstr(cx, name_sid, "ptr") { return TY_PTR }
+    if pool_eq_cstr(cx, name_sid, "str") { return TY_STRSLICE }
+    let si = find_struct(cx, name_sid)
+    if si >= 0 { return TY_STRUCT_BASE + si }
+    let ei = find_enum(cx, name_sid)
+    if ei >= 0 { return TY_ENUM_BASE + ei }
+    return TY_UNKNOWN
+}
+
+pub fn p_parse_type(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let mut ty: i64 = TY_UNKNOWN
+    let k = p_peek(cx)
+    if k == TK_STAR {
+        p_adv(cx)
+        let _ = p_eat(cx, TK_MUT)
+        let inner = p_parse_type(cx)
+        if ty_is_struct_val(inner) {
+            return TY_REF_STRUCT_BASE + (inner - TY_STRUCT_BASE)
+        }
+        if inner == TY_U8 || inner == TY_VOID {
+            return TY_PTR
+        }
+        if inner == TY_PTR || (inner >= TY_I8 && inner <= TY_F64) || inner == TY_BOOL {
+            return TY_PTR_BASE + inner
+        }
+        return TY_PTR
+    }
+    if k == TK_AMP {
+        p_adv(cx)
+        let _ = p_eat(cx, TK_MUT)
+        if p_peek(cx) == TK_LIFETIME {
+            emit_err(cx, "E0401", p_line(cx), p_col(cx), "Manual lifetime annotations like `'a` are forbidden in FEF9")
+            p_adv(cx)
+        }
+        let inner = p_parse_type(cx)
+        if inner == TY_STRSLICE { return TY_STRSLICE }
+        if ty_is_struct_val(inner) {
+            return TY_REF_STRUCT_BASE + (inner - TY_STRUCT_BASE)
+        }
+        if inner != TY_UNKNOWN {
+            return TY_REF_BASE + inner
+        }
+        return TY_PTR
+    }
+    if k == TK_IDENT {
+        let name_sid = p_val(cx)
+        p_adv(cx)
+        // Consume optional generic args cleanly if ever seen
+        if p_peek(cx) == TK_LT {
+            let mut depth: i64 = 1
+            p_adv(cx)
+            while p_peek(cx) != TK_EOF && depth > 0 {
+                if p_peek(cx) == TK_LT { depth += 1 }
+                else if p_peek(cx) == TK_GT { depth -= 1 }
+                p_adv(cx)
+            }
+        }
+        ty = p_resolve_type_name(cx, name_sid)
+    } else if k == TK_LPAREN {
+        p_adv(cx)
+        let _ = p_eat(cx, TK_RPAREN)
+        ty = TY_VOID
+    } else {
+        p_adv(cx)
+        ty = TY_UNKNOWN
+    }
+    // Array suffix `T[N]`
+    if p_peek(cx) == TK_LBRACKET {
+        p_adv(cx)
+        let mut cnt: i64 = 0
+        if p_peek(cx) == TK_INT {
+            cnt = p_val(cx)
+            p_adv(cx)
+        }
+        let _ = p_expect(cx, TK_RBRACKET, "Expected `]` after array length")
+        ty = arr_type_intern(cx, ty, cnt)
+    }
+    return ty
+}
+
+pub fn p_eff_bit(cx: &Compiler, sid: i64) -> i64
+    effects [no_alloc]
+{
+    if pool_eq_cstr(cx, sid, "no_alloc") { return 0 }
+    if pool_eq_cstr(cx, sid, "io") { return EFF_IO }
+    if pool_eq_cstr(cx, sid, "alloc") { return EFF_ALLOC }
+    if pool_eq_cstr(cx, sid, "ffi") { return EFF_FFI }
+    if pool_eq_cstr(cx, sid, "hw_io") { return EFF_HW_IO }
+    if pool_eq_cstr(cx, sid, "mut_global") { return EFF_MUT_GLOBAL }
+    if pool_eq_cstr(cx, sid, "net") { return EFF_NET }
+    if pool_eq_cstr(cx, sid, "proc") { return EFF_PROC }
+    if pool_eq_cstr(cx, sid, "env") { return EFF_ENV }
+    if pool_eq_cstr(cx, sid, "time") { return EFF_TIME }
+    if pool_eq_cstr(cx, sid, "rand") { return EFF_RAND }
+    if pool_eq_cstr(cx, sid, "concurrent") { return EFF_CONCURRENT }
+    return 0
+}
+
+pub fn p_parse_effects(cx: &mut Compiler) -> i64
+    effects [io]
+{
+    let mut mask: i64 = 0
+    p_skip_nl(cx)
+    if p_eat(cx, TK_EFFECTS) {
+        let _ = p_expect(cx, TK_LBRACKET, "Expected `[` after `effects`")
+        while p_peek(cx) != TK_RBRACKET && p_peek(cx) != TK_EOF {
+            p_skip_nl(cx)
+            if p_peek(cx) == TK_IDENT {
+                mask = mask | p_eff_bit(cx, p_val(cx))
+                p_adv(cx)
+            } else {
+                p_adv(cx)
+            }
+            p_skip_nl(cx)
+            let _ = p_eat(cx, TK_COMMA)
+        }
+        let _ = p_expect(cx, TK_RBRACKET, "Expected `]` closing effects list")
+    }
+    return mask
+}
+
+pub fn p_bin_prec(op: i64) -> i64
+    effects [no_alloc]
+{
+    if op == TK_PIPEPIPE { return 1 }
+    if op == TK_AMPAMP { return 2 }
+    if op == TK_PIPE { return 3 }
+    if op == TK_CARET { return 4 }
+    if op == TK_AMP { return 5 }
+    if op == TK_EQEQ || op == TK_BANGEQ { return 6 }
+    if op == TK_LT || op == TK_LTEQ || op == TK_GT || op == TK_GTEQ { return 7 }
+    if op == TK_SHL || op == TK_SHR { return 8 }
+    if op == TK_PLUS || op == TK_MINUS { return 9 }
+    if op == TK_STAR || op == TK_SLASH || op == TK_PERCENT { return 10 }
+    return 0
+}
+
+pub fn p_is_struct_init_ahead(cx: &Compiler) -> bool
+    effects [no_alloc]
+{
+    if p_peek(cx) != TK_LBRACE { return false }
+    let mut j = cx.tok_pos + 1
+    while tok_kind_at(cx, j) == TK_NEWLINE { j += 1 }
+    let k1 = tok_kind_at(cx, j)
+    if k1 == TK_RBRACE { return true }
+    if k1 == TK_IDENT && tok_kind_at(cx, j + 1) == TK_COLON { return true }
+    return false
+}
+
+pub fn p_parse_arg_list(cx: &mut Compiler, out_start: &mut i64, out_count: &mut i64)
+    effects [alloc, io]
+{
+    let mut tmp_cap: i64 = 8
+    let mut tmp = alloc_bytes(tmp_cap * 8)
+    let mut cnt: i64 = 0
+    let _ = p_expect(cx, TK_LPAREN, "Expected `(`")
+    while p_peek(cx) != TK_RPAREN && p_peek(cx) != TK_EOF {
+        p_skip_nl(cx)
+        if p_peek(cx) == TK_RPAREN { break }
+        let e = p_parse_expr(cx)
+        if cnt >= tmp_cap {
+            let ncap = tmp_cap * 2
+            tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
+            tmp_cap = ncap
+        }
+        unsafe { ptr_write_u64(tmp, cnt, e as u64) }
+        cnt += 1
+        p_skip_nl(cx)
+        if !p_eat(cx, TK_COMMA) { break }
+    }
+    let _ = p_expect(cx, TK_RPAREN, "Expected `)`")
+    *out_start = kid_reserve_copy(cx, tmp, cnt)
+    *out_count = cnt
+    free_bytes(tmp)
+}
+
+pub fn p_parse_primary(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let k = p_peek(cx)
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+
+    if k == TK_INT || k == TK_CHAR {
+        let v = p_val(cx)
+        p_adv(cx)
+        return node_new(cx, NK_INT, ln, cl, v, 0, 0, 0)
+    }
+    if k == TK_FLOAT {
+        let sid = p_val(cx)
+        p_adv(cx)
+        return node_new(cx, NK_FLOAT, ln, cl, sid, 0, 0, 0)
+    }
+    if k == TK_TRUE {
+        p_adv(cx)
+        return node_new(cx, NK_BOOL, ln, cl, 1, 0, 0, 0)
+    }
+    if k == TK_FALSE {
+        p_adv(cx)
+        return node_new(cx, NK_BOOL, ln, cl, 0, 0, 0, 0)
+    }
+    if k == TK_STR {
+        let sid = p_val(cx)
+        p_adv(cx)
+        return node_new(cx, NK_STR, ln, cl, sid, 0, 0, 0)
+    }
+    if k == TK_LPAREN {
+        p_adv(cx)
+        p_skip_nl(cx)
+        let inner = p_parse_expr(cx)
+        p_skip_nl(cx)
+        let _ = p_expect(cx, TK_RPAREN, "Expected `)`")
+        return inner
+    }
+    if k == TK_LBRACKET {
+        p_adv(cx)
+        p_skip_nl(cx)
+        let first = p_parse_expr(cx)
+        p_skip_nl(cx)
+        if p_eat(cx, TK_SEMI) {
+            p_skip_nl(cx)
+            let mut cnt: i64 = 0
+            if p_peek(cx) == TK_INT { cnt = p_val(cx); p_adv(cx) }
+            p_skip_nl(cx)
+            let _ = p_expect(cx, TK_RBRACKET, "Expected `]`")
+            return node_new(cx, NK_ARR_REPEAT, ln, cl, first, cnt, 0, 0)
+        }
+        let mut tmp_cap: i64 = 8
+        let mut tmp = alloc_bytes(tmp_cap * 8)
+        unsafe { ptr_write_u64(tmp, 0, first as u64) }
+        let mut cnt: i64 = 1
+        while p_eat(cx, TK_COMMA) {
+            p_skip_nl(cx)
+            if p_peek(cx) == TK_RBRACKET { break }
+            let elem = p_parse_expr(cx)
+            if cnt >= tmp_cap {
+                let ncap = tmp_cap * 2
+                tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
+                tmp_cap = ncap
+            }
+            unsafe { ptr_write_u64(tmp, cnt, elem as u64) }
+            cnt += 1
+            p_skip_nl(cx)
+        }
+        let _ = p_expect(cx, TK_RBRACKET, "Expected `]`")
+        let start = kid_reserve_copy(cx, tmp, cnt)
+        free_bytes(tmp)
+        return node_new(cx, NK_ARR_LIT, ln, cl, start, cnt, 0, 0)
+    }
+    if k == TK_SELF {
+        p_adv(cx)
+        let self_sid = pool_add_cstr(cx, "self")
+        return node_new(cx, NK_IDENT, ln, cl, self_sid, 0, 0, 0)
+    }
+    if k == TK_IDENT {
+        let mut name_sid = p_val(cx)
+        p_adv(cx)
+        // Path `Type::item`
+        if p_peek(cx) == TK_COLONCOLON {
+            p_adv(cx)
+            if p_peek(cx) == TK_IDENT {
+                let part_sid = p_val(cx)
+                p_adv(cx)
+                name_sid = pool_join3(cx, pool_ptr(cx, name_sid), "__", pool_ptr(cx, part_sid))
+            }
+        }
+        // Struct init `Name { field: expr, ... }`
+        if p_is_struct_init_ahead(cx) && find_struct(cx, name_sid) >= 0 {
+            p_adv(cx)
+            let mut tmp_cap: i64 = 16
+            let mut tmp = alloc_bytes(tmp_cap * 8)
+            let mut pairs: i64 = 0
+            while p_peek(cx) != TK_RBRACE && p_peek(cx) != TK_EOF {
+                p_skip_nl(cx)
+                if p_peek(cx) == TK_RBRACE { break }
+                let fname_sid = p_val(cx)
+                let _ = p_expect(cx, TK_IDENT, "Expected field name in struct literal")
+                let _ = p_expect(cx, TK_COLON, "Expected `:` after field name")
+                p_skip_nl(cx)
+                let val_expr = p_parse_expr(cx)
+                if (pairs + 1) * 2 > tmp_cap {
+                    let ncap = tmp_cap * 2
+                    tmp = buf_grow_i64(tmp, pairs * 2, tmp_cap, ncap - tmp_cap)
+                    tmp_cap = ncap
+                }
+                unsafe {
+                    ptr_write_u64(tmp, pairs * 2, fname_sid as u64)
+                    ptr_write_u64(tmp, pairs * 2 + 1, val_expr as u64)
+                }
+                pairs += 1
+                p_skip_nl(cx)
+                let _ = p_eat(cx, TK_COMMA)
+            }
+            let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing struct literal")
+            let start = kid_reserve_copy(cx, tmp, pairs * 2)
+            free_bytes(tmp)
+            return node_new(cx, NK_STRUCT_INIT, ln, cl, name_sid, start, pairs, 0)
+        }
+        // Function call `name(args...)`
+        if p_peek(cx) == TK_LPAREN {
+            let mut astart: i64 = 0
+            let mut acnt: i64 = 0
+            p_parse_arg_list(cx, &mut astart, &mut acnt)
+            return node_new(cx, NK_CALL, ln, cl, name_sid, astart, acnt, 0)
+        }
+        return node_new(cx, NK_IDENT, ln, cl, name_sid, 0, 0, 0)
+    }
+
+    emit_err(cx, "E0202", ln, cl, "Expected expression")
+    p_adv(cx)
+    return node_new(cx, NK_INT, ln, cl, 0, 0, 0, 0)
+}
+
+pub fn p_parse_postfix(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let mut expr = p_parse_primary(cx)
+    loop {
+        let k = p_peek(cx)
+        let ln = p_line(cx)
+        let cl = p_col(cx)
+        if k == TK_DOT {
+            p_adv(cx)
+            if p_peek(cx) != TK_IDENT {
+                emit_err(cx, "E0203", p_line(cx), p_col(cx), "Expected field or method name after `.`")
+                break
+            }
+            let name_sid = p_val(cx)
+            p_adv(cx)
+            if p_peek(cx) == TK_LPAREN {
+                let mut astart: i64 = 0
+                let mut acnt: i64 = 0
+                p_parse_arg_list(cx, &mut astart, &mut acnt)
+                expr = node_new(cx, NK_METHOD, ln, cl, expr, name_sid, astart, acnt)
+            } else {
+                expr = node_new(cx, NK_FIELD, ln, cl, expr, name_sid, 0, 0)
+            }
+            continue
+        }
+        if k == TK_LBRACKET {
+            p_adv(cx)
+            let idx = p_parse_expr(cx)
+            let _ = p_expect(cx, TK_RBRACKET, "Expected `]` after index expression")
+            expr = node_new(cx, NK_INDEX, ln, cl, expr, idx, 0, 0)
+            continue
+        }
+        if k == TK_AS {
+            p_adv(cx)
+            let target_ty = p_parse_type(cx)
+            expr = node_new(cx, NK_CAST, ln, cl, expr, target_ty, 0, 0)
+            continue
+        }
+        break
+    }
+    return expr
+}
+
+pub fn p_parse_unary(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let k = p_peek(cx)
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+    if k == TK_MINUS || k == TK_BANG || k == TK_TILDE || k == TK_STAR {
+        p_adv(cx)
+        let inner = p_parse_unary(cx)
+        return node_new(cx, NK_UNARY, ln, cl, k, inner, 0, 0)
+    }
+    if k == TK_AMP {
+        p_adv(cx)
+        let mut op = TK_AMP
+        if p_eat(cx, TK_MUT) {
+            op = TK_MUT
+        }
+        let inner = p_parse_unary(cx)
+        return node_new(cx, NK_UNARY, ln, cl, op, inner, 0, 0)
+    }
+    return p_parse_postfix(cx)
+}
+
+pub fn p_parse_prec(cx: &mut Compiler, min_prec: i64) -> i64
+    effects [alloc, io]
+{
+    let mut lhs = p_parse_unary(cx)
+    loop {
+        let mut op = p_peek(cx)
+        if op == TK_NEWLINE {
+            let mut j = cx.tok_pos
+            while tok_kind_at(cx, j) == TK_NEWLINE { j += 1 }
+            let nk = tok_kind_at(cx, j)
+            if nk == TK_PIPEPIPE || nk == TK_AMPAMP {
+                cx.tok_pos = j
+                op = nk
+            }
+        }
+        let prec = p_bin_prec(op)
+        if prec == 0 || prec < min_prec {
+            break
+        }
+        let ln = p_line(cx)
+        let cl = p_col(cx)
+        p_adv(cx)
+        let rhs = p_parse_prec(cx, prec + 1)
+        lhs = node_new(cx, NK_BIN, ln, cl, op, lhs, rhs, 0)
+    }
+    return lhs
+}
+
+pub fn p_parse_expr(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    return p_parse_prec(cx, 1)
+}
+
+pub fn p_is_assign_op(k: i64) -> bool
+    effects [no_alloc]
+{
+    return k == TK_EQ || k == TK_PLUSEQ || k == TK_MINUSEQ || k == TK_STAREQ || k == TK_SLASHEQ || k == TK_PERCENTEQ || k == TK_AMPEQ || k == TK_PIPEEQ || k == TK_CARETEQ || k == TK_SHLEQ || k == TK_SHREQ
+}
+
+pub fn p_parse_block(cx: &mut Compiler, is_unsafe: i64) -> i64
+    effects [alloc, io]
+{
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+    let _ = p_expect(cx, TK_LBRACE, "Expected `{`")
+    let mut tmp_cap: i64 = 16
+    let mut tmp = alloc_bytes(tmp_cap * 8)
+    let mut cnt: i64 = 0
+    loop {
+        p_skip_sep(cx)
+        if p_peek(cx) == TK_RBRACE || p_peek(cx) == TK_EOF {
+            break
+        }
+        let st = p_parse_stmt(cx)
+        if cnt >= tmp_cap {
+            let ncap = tmp_cap * 2
+            tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
+            tmp_cap = ncap
+        }
+        unsafe { ptr_write_u64(tmp, cnt, st as u64) }
+        cnt += 1
+    }
+    let _ = p_expect(cx, TK_RBRACE, "Expected `}`")
+    let start = kid_reserve_copy(cx, tmp, cnt)
+    free_bytes(tmp)
+    return node_new(cx, NK_BLOCK, ln, cl, start, cnt, is_unsafe, 0)
+}
+
+pub fn p_parse_if(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+    let _ = p_expect(cx, TK_IF, "Expected `if`")
+    let cond = p_parse_expr(cx)
+    p_skip_nl(cx)
+    let then_blk = p_parse_block(cx, 0)
+    let mut else_nd: i64 = -1
+    p_skip_nl(cx)
+    if p_peek(cx) == TK_ELSE {
+        p_adv(cx)
+        p_skip_nl(cx)
+        if p_peek(cx) == TK_IF {
+            else_nd = p_parse_if(cx)
+        } else {
+            else_nd = p_parse_block(cx, 0)
+        }
+    }
+    return node_new(cx, NK_IF, ln, cl, cond, then_blk, else_nd, 0)
+}
+
+pub fn p_parse_stmt(cx: &mut Compiler) -> i64
+    effects [alloc, io]
+{
+    let k = p_peek(cx)
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+
+    if k == TK_LET {
+        p_adv(cx)
+        let mut is_mut: i64 = 0
+        if p_eat(cx, TK_MUT) { is_mut = 1 }
+        let name_sid = p_val(cx)
+        let _ = p_expect(cx, TK_IDENT, "Expected variable name after `let`")
+        let mut decl_ty: i64 = TY_UNKNOWN
+        if p_eat(cx, TK_COLON) {
+            decl_ty = p_parse_type(cx)
+        }
+        let mut init_nd: i64 = -1
+        if p_eat(cx, TK_EQ) {
+            init_nd = p_parse_expr(cx)
+        }
+        return node_new(cx, NK_LET, ln, cl, name_sid, is_mut, decl_ty, init_nd)
+    }
+    if k == TK_IF {
+        return p_parse_if(cx)
+    }
+    if k == TK_WHILE {
+        p_adv(cx)
+        let cond = p_parse_expr(cx)
+        p_skip_nl(cx)
+        let body = p_parse_block(cx, 0)
+        return node_new(cx, NK_WHILE, ln, cl, cond, body, 0, 0)
+    }
+    if k == TK_FOR {
+        p_adv(cx)
+        let var_sid = p_val(cx)
+        let _ = p_expect(cx, TK_IDENT, "Expected loop variable after `for`")
+        let _ = p_expect(cx, TK_IN, "Expected `in` in `for` loop")
+        let start_e = p_parse_expr(cx)
+        let _ = p_expect(cx, TK_DOTDOT, "Expected `..` range in `for` loop")
+        let end_e = p_parse_expr(cx)
+        p_skip_nl(cx)
+        let body = p_parse_block(cx, 0)
+        return node_new(cx, NK_FOR, ln, cl, var_sid, start_e, end_e, body)
+    }
+    if k == TK_LOOP {
+        p_adv(cx)
+        p_skip_nl(cx)
+        let body = p_parse_block(cx, 0)
+        return node_new(cx, NK_LOOP, ln, cl, body, 0, 0, 0)
+    }
+    if k == TK_BREAK {
+        p_adv(cx)
+        return node_new(cx, NK_BREAK, ln, cl, 0, 0, 0, 0)
+    }
+    if k == TK_CONTINUE {
+        p_adv(cx)
+        return node_new(cx, NK_CONTINUE, ln, cl, 0, 0, 0, 0)
+    }
+    if k == TK_RETURN {
+        p_adv(cx)
+        let nxt = p_peek(cx)
+        if nxt == TK_NEWLINE || nxt == TK_SEMI || nxt == TK_RBRACE || nxt == TK_EOF {
+            return node_new(cx, NK_RETURN, ln, cl, -1, 0, 0, 0)
+        }
+        let val_e = p_parse_expr(cx)
+        return node_new(cx, NK_RETURN, ln, cl, val_e, 0, 0, 0)
+    }
+    if k == TK_UNSAFE {
+        p_adv(cx)
+        p_skip_nl(cx)
+        return p_parse_block(cx, 1)
+    }
+
+    let lhs = p_parse_expr(cx)
+    if p_is_assign_op(p_peek(cx)) {
+        let op = p_peek(cx)
+        p_adv(cx)
+        let rhs = p_parse_expr(cx)
+        return node_new(cx, NK_ASSIGN, ln, cl, lhs, rhs, op, 0)
+    }
+    return node_new(cx, NK_EXPR_STMT, ln, cl, lhs, 0, 0, 0)
+}
+
+pub fn p_parse_struct_decl(cx: &mut Compiler, is_packed: i64)
+    effects [alloc, io]
+{
+    let _ = p_expect(cx, TK_STRUCT, "Expected `struct`")
+    let name_sid = p_val(cx)
+    let _ = p_expect(cx, TK_IDENT, "Expected struct name")
+    p_skip_nl(cx)
+    let _ = p_expect(cx, TK_LBRACE, "Expected `{` after struct name")
+    let fstart = cx.fields_len / FIELD_STRIDE
+    let mut fcnt: i64 = 0
+    while p_peek(cx) != TK_RBRACE && p_peek(cx) != TK_EOF {
+        p_skip_nl(cx)
+        if p_peek(cx) == TK_RBRACE { break }
+        let _ = p_eat(cx, TK_PUB)
+        let fname_sid = p_val(cx)
+        let _ = p_expect(cx, TK_IDENT, "Expected field name")
+        let _ = p_expect(cx, TK_COLON, "Expected `:` after field name")
+        let fty = p_parse_type(cx)
+        let fcap = grow_cap_i64(cx.fields_cap, cx.fields_len, FIELD_STRIDE)
+        cx.fields = buf_grow_i64(cx.fields, cx.fields_len, cx.fields_cap, FIELD_STRIDE)
+        cx.fields_cap = fcap
+        unsafe {
+            ptr_write_u64(cx.fields, cx.fields_len, fname_sid as u64)
+            ptr_write_u64(cx.fields, cx.fields_len + 1, fty as u64)
+            ptr_write_u64(cx.fields, cx.fields_len + 2, fcnt as u64)
+        }
+        cx.fields_len += FIELD_STRIDE
+        fcnt += 1
+        p_skip_nl(cx)
+        let _ = p_eat(cx, TK_COMMA)
+    }
+    let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing struct")
+
+    let scap = grow_cap_i64(cx.structs_cap, cx.structs_len, STRUCT_STRIDE)
+    cx.structs = buf_grow_i64(cx.structs, cx.structs_len, cx.structs_cap, STRUCT_STRIDE)
+    cx.structs_cap = scap
+    unsafe {
+        ptr_write_u64(cx.structs, cx.structs_len, name_sid as u64)
+        ptr_write_u64(cx.structs, cx.structs_len + 1, fstart as u64)
+        ptr_write_u64(cx.structs, cx.structs_len + 2, fcnt as u64)
+        ptr_write_u64(cx.structs, cx.structs_len + 3, is_packed as u64)
+    }
+    cx.structs_len += STRUCT_STRIDE
+}
+
+pub fn p_parse_enum_decl(cx: &mut Compiler)
+    effects [alloc, io]
+{
+    let _ = p_expect(cx, TK_ENUM, "Expected `enum`")
+    let name_sid = p_val(cx)
+    let _ = p_expect(cx, TK_IDENT, "Expected enum name")
+    p_skip_nl(cx)
+    let _ = p_expect(cx, TK_LBRACE, "Expected `{` after enum name")
+    let vstart = cx.enum_vars_len / VAR_STRIDE
+    let mut vcnt: i64 = 0
+    let mut next_val: i64 = 0
+    while p_peek(cx) != TK_RBRACE && p_peek(cx) != TK_EOF {
+        p_skip_nl(cx)
+        if p_peek(cx) == TK_RBRACE { break }
+        let vsid = p_val(cx)
+        let _ = p_expect(cx, TK_IDENT, "Expected enum variant name")
+        if p_eat(cx, TK_EQ) {
+            let mut neg = false
+            if p_eat(cx, TK_MINUS) { neg = true }
+            if p_peek(cx) == TK_INT {
+                next_val = p_val(cx)
+                if neg { next_val = 0 - next_val }
+                p_adv(cx)
+            }
+        }
+        let vcap = grow_cap_i64(cx.enum_vars_cap, cx.enum_vars_len, VAR_STRIDE)
+        cx.enum_vars = buf_grow_i64(cx.enum_vars, cx.enum_vars_len, cx.enum_vars_cap, VAR_STRIDE)
+        cx.enum_vars_cap = vcap
+        unsafe {
+            ptr_write_u64(cx.enum_vars, cx.enum_vars_len, vsid as u64)
+            ptr_write_u64(cx.enum_vars, cx.enum_vars_len + 1, next_val as u64)
+        }
+        cx.enum_vars_len += VAR_STRIDE
+        vcnt += 1
+        next_val += 1
+        p_skip_nl(cx)
+        let _ = p_eat(cx, TK_COMMA)
+    }
+    let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing enum")
+
+    let ecap = grow_cap_i64(cx.enums_cap, cx.enums_len, ENUM_STRIDE)
+    cx.enums = buf_grow_i64(cx.enums, cx.enums_len, cx.enums_cap, ENUM_STRIDE)
+    cx.enums_cap = ecap
+    unsafe {
+        ptr_write_u64(cx.enums, cx.enums_len, name_sid as u64)
+        ptr_write_u64(cx.enums, cx.enums_len + 1, vstart as u64)
+        ptr_write_u64(cx.enums, cx.enums_len + 2, vcnt as u64)
+    }
+    cx.enums_len += ENUM_STRIDE
+}
+
+pub fn p_parse_fn_decl(cx: &mut Compiler, is_pure: i64, is_extern: i64, is_no_mangle: i64, impl_target_sid: i64)
+    effects [alloc, io]
+{
+    let ln = p_line(cx)
+    let cl = p_col(cx)
+    let _ = p_expect(cx, TK_FN, "Expected `fn`")
+    let raw_name_sid = p_val(cx)
+    let _ = p_expect(cx, TK_IDENT, "Expected function name")
+    let mut name_sid = raw_name_sid
+    let mut is_impl: i64 = 0
+    if impl_target_sid != 0 {
+        name_sid = pool_join3(cx, pool_ptr(cx, impl_target_sid), "__", pool_ptr(cx, raw_name_sid))
+        is_impl = 1
+    }
+
+    let _ = p_expect(cx, TK_LPAREN, "Expected `(` after function name")
+    let pstart = cx.params_len / PARAM_STRIDE
+    let mut pcnt: i64 = 0
+    while p_peek(cx) != TK_RPAREN && p_peek(cx) != TK_EOF {
+        p_skip_nl(cx)
+        if p_peek(cx) == TK_RPAREN { break }
+        let mut pmut: i64 = 0
+        let mut psid: i64 = 0
+        let mut pty: i64 = TY_UNKNOWN
+        if p_peek(cx) == TK_AMP && (p_peek_at(cx, 1) == TK_SELF || (p_peek_at(cx, 1) == TK_MUT && p_peek_at(cx, 2) == TK_SELF)) {
+            p_adv(cx)
+            if p_eat(cx, TK_MUT) { pmut = 1 }
+            let _ = p_eat(cx, TK_SELF)
+            psid = pool_add_cstr(cx, "self")
+            let si = find_struct(cx, impl_target_sid)
+            if si >= 0 { pty = TY_REF_STRUCT_BASE + si } else { pty = TY_PTR }
+        } else {
+            if p_eat(cx, TK_MUT) { pmut = 1 }
+            psid = p_val(cx)
+            let _ = p_expect(cx, TK_IDENT, "Expected parameter name")
+            let _ = p_expect(cx, TK_COLON, "Expected `:` after parameter name")
+            pty = p_parse_type(cx)
+        }
+        let pcap = grow_cap_i64(cx.params_cap, cx.params_len, PARAM_STRIDE)
+        cx.params = buf_grow_i64(cx.params, cx.params_len, cx.params_cap, PARAM_STRIDE)
+        cx.params_cap = pcap
+        unsafe {
+            ptr_write_u64(cx.params, cx.params_len, psid as u64)
+            ptr_write_u64(cx.params, cx.params_len + 1, pty as u64)
+            ptr_write_u64(cx.params, cx.params_len + 2, pmut as u64)
+        }
+        cx.params_len += PARAM_STRIDE
+        pcnt += 1
+        p_skip_nl(cx)
+        if !p_eat(cx, TK_COMMA) { break }
+    }
+    let _ = p_expect(cx, TK_RPAREN, "Expected `)` closing parameter list")
+
+    let mut ret_ty: i64 = TY_VOID
+    if p_eat(cx, TK_ARROW) {
+        ret_ty = p_parse_type(cx)
+    }
+
+    let mut eff_mask: i64 = 0
+    let mut body_nd: i64 = -1
+    if is_extern == 0 {
+        eff_mask = p_parse_effects(cx)
+        p_skip_nl(cx)
+        body_nd = p_parse_block(cx, 0)
+    } else {
+        eff_mask = EFF_FFI
+    }
+
+    if find_fn(cx, name_sid) >= 0 {
+        emit_err_name(cx, "E0301", ln, cl, "Duplicate function definition", name_sid)
+        return
+    }
+
+    let fcap = grow_cap_i64(cx.fns_cap, cx.fns_len, FN_STRIDE)
+    cx.fns = buf_grow_i64(cx.fns, cx.fns_len, cx.fns_cap, FN_STRIDE)
+    cx.fns_cap = fcap
+    unsafe {
+        ptr_write_u64(cx.fns, cx.fns_len, name_sid as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 1, pstart as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 2, pcnt as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 3, ret_ty as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 4, eff_mask as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 5, is_pure as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 6, is_extern as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 7, is_no_mangle as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 8, body_nd as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 9, ln as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 10, cl as u64)
+        ptr_write_u64(cx.fns, cx.fns_len + 11, is_impl as u64)
+    }
+    cx.fns_len += FN_STRIDE
+    if is_no_mangle != 0 && pool_eq_cstr(cx, name_sid, "kernel_main") {
+        cx.has_kernel_main = 1
+    }
+}
+
+pub fn parse_program(cx: &mut Compiler)
+    effects [alloc, io]
+{
+    let mut is_no_mangle: i64 = 0
+    let mut is_packed: i64 = 0
+    while p_peek(cx) != TK_EOF {
+        p_skip_sep(cx)
+        let k = p_peek(cx)
+        if k == TK_EOF { break }
+
+        if k == TK_AT {
+            p_adv(cx)
+            if p_peek(cx) == TK_IDENT {
+                let attr = p_val(cx)
+                if pool_eq_cstr(cx, attr, "no_mangle") { is_no_mangle = 1 }
+                if pool_eq_cstr(cx, attr, "packed") { is_packed = 1 }
+                p_adv(cx)
+            }
+            continue
+        }
+        if k == TK_MODULE {
+            p_adv(cx)
+            while p_peek(cx) != TK_NEWLINE && p_peek(cx) != TK_SEMI && p_peek(cx) != TK_EOF {
+                p_adv(cx)
+            }
+            continue
+        }
+        if k == TK_INCLUDE || k == TK_USE || k == TK_MOD {
+            if k == TK_USE {
+                p_adv(cx)
+                if p_peek(cx) == TK_IDENT && pool_eq_cstr(cx, p_val(cx), "std") {
+                    cx.has_std_import = 1
+                }
+            } else {
+                p_adv(cx)
+            }
+            while p_peek(cx) != TK_NEWLINE && p_peek(cx) != TK_SEMI && p_peek(cx) != TK_EOF {
+                p_adv(cx)
+            }
+            continue
+        }
+        if k == TK_CONST {
+            p_adv(cx)
+            let name_sid = p_val(cx)
+            let _ = p_expect(cx, TK_IDENT, "Expected const name")
+            let mut cty: i64 = TY_I64
+            if p_eat(cx, TK_COLON) { cty = p_parse_type(cx) }
+            let _ = p_expect(cx, TK_EQ, "Expected `=` in const")
+            let mut is_neg: i64 = 0
+            if p_eat(cx, TK_MINUS) { is_neg = 1 }
+            let mut val: i64 = 0
+            if p_peek(cx) == TK_INT || p_peek(cx) == TK_CHAR {
+                val = p_val(cx)
+                p_adv(cx)
+            } else if p_peek(cx) == TK_TRUE { val = 1; p_adv(cx) }
+            else if p_peek(cx) == TK_FALSE { val = 0; p_adv(cx) }
+            if is_neg != 0 { val = 0 - val }
+            let ccap = grow_cap_i64(cx.consts_cap, cx.consts_len, CONST_STRIDE)
+            cx.consts = buf_grow_i64(cx.consts, cx.consts_len, cx.consts_cap, CONST_STRIDE)
+            cx.consts_cap = ccap
+            unsafe {
+                ptr_write_u64(cx.consts, cx.consts_len, name_sid as u64)
+                ptr_write_u64(cx.consts, cx.consts_len + 1, cty as u64)
+                ptr_write_u64(cx.consts, cx.consts_len + 2, val as u64)
+                ptr_write_u64(cx.consts, cx.consts_len + 3, is_neg as u64)
+            }
+            cx.consts_len += CONST_STRIDE
+            continue
+        }
+        if k == TK_STATIC {
+            p_adv(cx)
+            let mut sm: i64 = 0
+            if p_eat(cx, TK_MUT) { sm = 1 }
+            let name_sid = p_val(cx)
+            let _ = p_expect(cx, TK_IDENT, "Expected static name")
+            let _ = p_expect(cx, TK_COLON, "Expected `:` in static")
+            let sty = p_parse_type(cx)
+            let scap = grow_cap_i64(cx.statics_cap, cx.statics_len, STATIC_STRIDE)
+            cx.statics = buf_grow_i64(cx.statics, cx.statics_len, cx.statics_cap, STATIC_STRIDE)
+            cx.statics_cap = scap
+            unsafe {
+                ptr_write_u64(cx.statics, cx.statics_len, name_sid as u64)
+                ptr_write_u64(cx.statics, cx.statics_len + 1, sty as u64)
+                ptr_write_u64(cx.statics, cx.statics_len + 2, sm as u64)
+                ptr_write_u64(cx.statics, cx.statics_len + 3, 1)
+            }
+            cx.statics_len += STATIC_STRIDE
+            continue
+        }
+        if k == TK_EXTERN {
+            p_adv(cx)
+            if p_peek(cx) == TK_STR { p_adv(cx) }
+            p_parse_fn_decl(cx, 0, 1, 0, 0)
+            is_no_mangle = 0
+            continue
+        }
+        if k == TK_IMPL {
+            p_adv(cx)
+            let target_sid = p_val(cx)
+            let _ = p_expect(cx, TK_IDENT, "Expected target type after `impl`")
+            p_skip_nl(cx)
+            let _ = p_expect(cx, TK_LBRACE, "Expected `{` in impl block")
+            while p_peek(cx) != TK_RBRACE && p_peek(cx) != TK_EOF {
+                p_skip_sep(cx)
+                if p_peek(cx) == TK_RBRACE { break }
+                let _ = p_eat(cx, TK_PUB)
+                let mut mp: i64 = 0
+                if p_eat(cx, TK_PURE) { mp = 1 }
+                p_parse_fn_decl(cx, mp, 0, 0, target_sid)
+            }
+            let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing impl block")
+            continue
+        }
+
+        let _ = p_eat(cx, TK_PUB)
+        let mut fpure: i64 = 0
+        if p_eat(cx, TK_PURE) { fpure = 1 }
+        let k2 = p_peek(cx)
+        if k2 == TK_STRUCT {
+            p_parse_struct_decl(cx, is_packed)
+            is_packed = 0
+            continue
+        }
+        if k2 == TK_ENUM {
+            p_parse_enum_decl(cx)
+            continue
+        }
+        if k2 == TK_FN {
+            p_parse_fn_decl(cx, fpure, 0, is_no_mangle, 0)
+            is_no_mangle = 0
+            continue
+        }
+        p_adv(cx)
+    }
+}

@@ -1,0 +1,26 @@
+// SPEC: 6.2
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: yes
+module conf::sec6_pos
+
+extern "C" fn abs(x: i32) -> i32
+
+pub fn safe_abs(x: i32) -> i32
+    effects [ffi]
+{
+    let mut r: i32 = 0
+    unsafe {
+        r = abs(x)
+    }
+    return r
+}
+
+pub fn main() -> i32
+    effects [ffi]
+{
+    if safe_abs(-42) == 42 {
+        return 0
+    }
+    return 1
+}

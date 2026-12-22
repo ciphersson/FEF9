@@ -1,0 +1,22 @@
+// SPEC: 1.4
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: yes
+module conf::sec1_pos
+
+pub fn main() -> i32
+    effects [io]
+{
+    /* outer /* nested */ comment */
+    let dec: i64 = 1_000
+    let hex: i64 = 0x1F
+    let bin: i64 = 0b1010
+    let flt: f64 = 3.25
+    let ch: u8 = '\n'
+    let msg = "UTF8-ok: cafe\n"
+    if dec == 1000 && hex == 31 && bin == 10 && flt > 3.0 && ch == 10 {
+        println_str(msg)
+        return 0
+    }
+    return 1
+}

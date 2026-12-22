@@ -1,0 +1,27 @@
+module bench::bump_alloc
+
+pub fn bench_arena(iters: i64) -> u64
+    effects [alloc]
+{
+    let mut checksum: u64 = 0
+    arena scratch(size: 64_mb) {
+        for i in 0..iters {
+            let size = 16 + ((i * 31) % 240)
+            let buf = scratch.alloc(size: size, align: 16)
+            unsafe {
+                let b = (i & 0xFF) as u8
+                ptr_write_u8(buf, 0, b)
+                checksum += ptr_read_u8(buf, 0) as u64
+            }
+        }
+    }
+    return checksum
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let c = bench_arena(1_000_000)
+    print_u64(c)
+    return 0
+}

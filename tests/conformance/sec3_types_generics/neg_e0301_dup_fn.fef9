@@ -1,0 +1,8 @@
+// SPEC: 3.5
+// EXPECT: FAIL E0301
+// MODE: managed
+// STAGE2: yes
+module conf::e0301
+
+pub fn dup() -> i64 effects [no_alloc] { return 1 }
+pub fn dup() -> i64 effects [no_alloc] { return 2 }

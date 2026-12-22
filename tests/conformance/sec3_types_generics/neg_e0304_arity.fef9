@@ -1,0 +1,8 @@
+// SPEC: 3.5
+// EXPECT: FAIL E0304
+// MODE: managed
+// STAGE2: yes
+module conf::e0304
+
+pub fn take_one(x: i64) -> i64 effects [no_alloc] { return x }
+pub fn f() -> i64 effects [no_alloc] { return take_one(1, 2) }

@@ -1,0 +1,22 @@
+// SPEC: 6.4
+// EXPECT: RUN_TRAP E0704
+// MODE: managed
+// STAGE2: no
+module conf::e0704
+
+pub pure fn overlap(a: ptr, b: ptr) -> i64
+    effects [no_alloc]
+{
+    unsafe {
+        return (ptr_read_u8(a, 0) + ptr_read_u8(b, 0)) as i64
+    }
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    let p = alloc_bytes(16)
+    let r = overlap(p, p)
+    free_bytes(p)
+    return r as i32
+}

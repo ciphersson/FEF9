@@ -1,0 +1,8 @@
+// SPEC: 1.2
+// EXPECT: FAIL E0102
+// MODE: managed
+// STAGE2: no
+module conf::e0102
+
+/* unterminated /* nested */
+pub fn f() effects [no_alloc] {}

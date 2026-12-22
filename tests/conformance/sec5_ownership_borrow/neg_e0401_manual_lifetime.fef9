@@ -1,0 +1,11 @@
+// SPEC: 5.2
+// EXPECT: FAIL E0401
+// MODE: managed
+// STAGE2: yes
+module conf::e0401
+
+pub fn f<'a>(x: &'a i64) -> i64
+    effects [no_alloc]
+{
+    return *x
+}

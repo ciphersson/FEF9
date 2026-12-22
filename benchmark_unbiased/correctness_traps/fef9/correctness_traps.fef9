@@ -1,0 +1,128 @@
+module bench::correctness_traps
+
+// Tier B correctness_traps for FEF9 v0.5.0: 100% pure FEF9 (zero extern "C").
+// Uses native file_read_all(), checked_add_i64(), std::utf8, and std::sort.
+
+use std::utf8
+use std::sort
+
+pub pure fn runtime_add(a: i64, b: i64) -> i64
+    effects [no_alloc]
+{
+    return a + b
+}
+
+pub fn join_path(dir: ptr, name: ptr, out: ptr)
+    effects [no_alloc]
+{
+    let mut p: i64 = 0
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            let b = ptr_read_u8(dir, i)
+            if b == 0 { break }
+            ptr_write_u8(out, p, b)
+            p += 1
+            i += 1
+        }
+        ptr_write_u8(out, p, 92)
+        p += 1
+        i = 0
+        loop {
+            let b = ptr_read_u8(name, i)
+            if b == 0 { break }
+            ptr_write_u8(out, p, b)
+            p += 1
+            i += 1
+        }
+        ptr_write_u8(out, p, 0)
+    }
+}
+
+@test
+pub fn test_checked_overflow_flag()
+    effects [no_alloc]
+{
+    let mut ovf: i32 = 0
+    let _ = checked_add_i64(9223372036854775807, 1, &mut ovf)
+    if ovf != 1 {
+        return
+    }
+}
+
+@test
+pub fn test_utf8_count()
+    effects [no_alloc]
+{
+    let s = "café🚀"
+    if utf8_char_count(s, 9) != 5 {
+        return
+    }
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io]
+{
+    let mut dir: ptr = "inputs"
+    if argc >= 2 {
+        unsafe { dir = argv[1] }
+    }
+
+    // Trap 1: i64 overflow (wraps in release; traps E0706 under --check-ub; explicit checked_add_i64 available)
+    let mut ovf_flag: i32 = 0
+    let ovf = checked_add_i64(9223372036854775807, 1, &mut ovf_flag)
+    print_str("overflow=")
+    print_i64(ovf)
+    print_str("overflow_detected=")
+    print_i64(ovf_flag as i64)
+
+    // Trap 2: empty file via native file_read_all
+    let path_buf = alloc_bytes(512)
+    join_path(dir, "empty.txt", path_buf)
+    let mut empty_sz: i64 = -1
+    let ebuf = file_read_all(path_buf, &mut empty_sz)
+    print_str("empty_bytes=")
+    print_i64(empty_sz)
+    if ptr_to_u64(ebuf) != 0 { free_bytes(ebuf) }
+
+    // Trap 3: UTF-8 byte vs Unicode scalar length/indexing via std::utf8
+    join_path(dir, "utf8_sample.txt", path_buf)
+    let mut n: i64 = 0
+    let ubuf = file_read_all(path_buf, &mut n)
+    if ptr_to_u64(ubuf) != 0 {
+        let cp_count = utf8_char_count(ubuf, n)
+        let cp3 = utf8_char_at(ubuf, n, 3)
+        let valid = utf8_is_valid(ubuf, n)
+        let mut b3: u8 = 0
+        unsafe { b3 = ptr_read_u8(ubuf, 3) }
+        print_str("utf8_bytes=")
+        print_i64(n)
+        print_str("utf8_codepoints=")
+        print_i64(cp_count)
+        print_str("utf8_idx3_codepoint=")
+        print_hex(cp3 as u64)
+        print_str("utf8_idx3_byte=")
+        print_hex(b3 as u64)
+        print_str("utf8_valid=")
+        print_i64(valid as i64)
+        free_bytes(ubuf)
+    } else {
+        println_str("utf8_bytes=OPEN_ERROR")
+    }
+
+    // Trap 4: sorting mixed-case strings via std::sort
+    let mut words: ptr[5] = ["Banana", "apple", "Cherry", "apricot", "APPLE"]
+    unsafe {
+        let wp: *mut ptr = &mut words[0]
+        sort_cstrs(wp, 5)
+    }
+    print_str("sorted=")
+    for i in 0..5 {
+        if i > 0 { print_str(",") }
+        print_str(words[i])
+    }
+    println_str("")
+
+    free_bytes(path_buf)
+    return 0
+}

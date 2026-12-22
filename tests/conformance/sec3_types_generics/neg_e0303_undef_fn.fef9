@@ -1,0 +1,11 @@
+// SPEC: 3.5
+// EXPECT: FAIL E0303
+// MODE: managed
+// STAGE2: yes
+module conf::e0303
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    return no_such_fn()
+}

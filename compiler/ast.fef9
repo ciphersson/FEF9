@@ -1,0 +1,1302 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Core Arenas, String Pool & AST Encoding
+// Written 100% in pure FEF9. Zero external dependencies, zero GC, deterministic.
+// ============================================================================
+
+extern "C" fn fopen(path: ptr, mode: ptr) -> ptr
+extern "C" fn fseek(stream: ptr, offset: i64, origin: i32) -> i32
+extern "C" fn ftell(stream: ptr) -> i64
+extern "C" fn fread(buf: ptr, elem_size: u64, count: u64, stream: ptr) -> u64
+extern "C" fn fwrite(buf: ptr, elem_size: u64, count: u64, stream: ptr) -> u64
+extern "C" fn fclose(stream: ptr) -> i32
+extern "C" fn system(cmd: ptr) -> i32
+extern "C" fn remove(path: ptr) -> i32
+
+// ---- Token Kinds ----
+const TK_EOF: i64 = 0
+const TK_IDENT: i64 = 1
+const TK_INT: i64 = 2
+const TK_FLOAT: i64 = 3
+const TK_STR: i64 = 4
+const TK_CHAR: i64 = 5
+const TK_LIFETIME: i64 = 6
+
+// Keywords
+const TK_MODULE: i64 = 10
+const TK_MOD: i64 = 11
+const TK_USE: i64 = 12
+const TK_INCLUDE: i64 = 13
+const TK_PUB: i64 = 14
+const TK_PURE: i64 = 15
+const TK_ASYNC: i64 = 16
+const TK_FN: i64 = 17
+const TK_EXTERN: i64 = 18
+const TK_STRUCT: i64 = 19
+const TK_ENUM: i64 = 20
+const TK_TRAIT: i64 = 21
+const TK_IMPL: i64 = 22
+const TK_CONST: i64 = 23
+const TK_STATIC: i64 = 24
+const TK_LET: i64 = 25
+const TK_MUT: i64 = 26
+const TK_IF: i64 = 27
+const TK_ELSE: i64 = 28
+const TK_WHILE: i64 = 29
+const TK_FOR: i64 = 30
+const TK_IN: i64 = 31
+const TK_LOOP: i64 = 32
+const TK_BREAK: i64 = 33
+const TK_CONTINUE: i64 = 34
+const TK_RETURN: i64 = 35
+const TK_MATCH: i64 = 36
+const TK_UNSAFE: i64 = 37
+const TK_AS: i64 = 38
+const TK_EFFECTS: i64 = 39
+const TK_TRUE: i64 = 40
+const TK_FALSE: i64 = 41
+const TK_SELF: i64 = 42
+
+// Punctuation & Operators
+const TK_LPAREN: i64 = 50
+const TK_RPAREN: i64 = 51
+const TK_LBRACE: i64 = 52
+const TK_RBRACE: i64 = 53
+const TK_LBRACKET: i64 = 54
+const TK_RBRACKET: i64 = 55
+const TK_COMMA: i64 = 56
+const TK_COLON: i64 = 57
+const TK_COLONCOLON: i64 = 58
+const TK_SEMI: i64 = 59
+const TK_DOT: i64 = 60
+const TK_DOTDOT: i64 = 61
+const TK_DOTDOTEQ: i64 = 62
+const TK_ARROW: i64 = 63
+const TK_FATARROW: i64 = 64
+const TK_AT: i64 = 65
+const TK_QUESTION: i64 = 66
+const TK_PLUS: i64 = 70
+const TK_MINUS: i64 = 71
+const TK_STAR: i64 = 72
+const TK_SLASH: i64 = 73
+const TK_PERCENT: i64 = 74
+const TK_AMP: i64 = 75
+const TK_PIPE: i64 = 76
+const TK_CARET: i64 = 77
+const TK_TILDE: i64 = 78
+const TK_BANG: i64 = 79
+const TK_SHL: i64 = 80
+const TK_SHR: i64 = 81
+const TK_EQ: i64 = 82
+const TK_EQEQ: i64 = 83
+const TK_BANGEQ: i64 = 84
+const TK_LT: i64 = 85
+const TK_LTEQ: i64 = 86
+const TK_GT: i64 = 87
+const TK_GTEQ: i64 = 88
+const TK_AMPAMP: i64 = 89
+const TK_PIPEPIPE: i64 = 90
+const TK_PLUSEQ: i64 = 91
+const TK_MINUSEQ: i64 = 92
+const TK_STAREQ: i64 = 93
+const TK_SLASHEQ: i64 = 94
+const TK_PERCENTEQ: i64 = 95
+const TK_AMPEQ: i64 = 96
+const TK_PIPEEQ: i64 = 97
+const TK_CARETEQ: i64 = 98
+const TK_SHLEQ: i64 = 99
+const TK_SHREQ: i64 = 100
+const TK_NEWLINE: i64 = 101
+
+// ---- Encoded Types ----
+const TY_UNKNOWN: i64 = 0
+const TY_VOID: i64 = 1
+const TY_BOOL: i64 = 2
+const TY_I8: i64 = 3
+const TY_I16: i64 = 4
+const TY_I32: i64 = 5
+const TY_I64: i64 = 6
+const TY_U8: i64 = 7
+const TY_U16: i64 = 8
+const TY_U32: i64 = 9
+const TY_U64: i64 = 10
+const TY_F32: i64 = 11
+const TY_F64: i64 = 12
+const TY_PTR: i64 = 13
+const TY_STRSLICE: i64 = 14
+const TY_STRUCT_BASE: i64 = 1000
+const TY_REF_STRUCT_BASE: i64 = 2000
+const TY_ENUM_BASE: i64 = 3000
+const TY_ARRAY_BASE: i64 = 4000
+const TY_PTR_BASE: i64 = 5000
+const TY_REF_BASE: i64 = 6000
+
+// ---- AST Node Kinds (stride = 8 i64s: kind, line, col, a, b, c, d, ty) ----
+// Statements
+const NK_BLOCK: i64 = 1       // a=kids_start, b=kids_count, c=is_unsafe
+const NK_LET: i64 = 2         // a=name_sid, b=is_mut, c=decl_ty, d=init_expr (-1 if none)
+const NK_ASSIGN: i64 = 3      // a=lhs_expr, b=rhs_expr, c=op_tok
+const NK_IF: i64 = 4          // a=cond_expr, b=then_blk, c=else_node (-1 if none)
+const NK_WHILE: i64 = 5       // a=cond_expr, b=body_blk
+const NK_FOR: i64 = 6         // a=var_sid, b=start_expr, c=end_expr, d=body_blk
+const NK_LOOP: i64 = 7        // a=body_blk
+const NK_BREAK: i64 = 8
+const NK_CONTINUE: i64 = 9
+const NK_RETURN: i64 = 10     // a=expr (-1 if void)
+const NK_EXPR_STMT: i64 = 11  // a=expr
+
+// Expressions
+const NK_INT: i64 = 20        // a=value
+const NK_FLOAT: i64 = 21      // a=str_sid
+const NK_BOOL: i64 = 22       // a=0/1
+const NK_STR: i64 = 23        // a=str_sid
+const NK_IDENT: i64 = 24      // a=name_sid
+const NK_BIN: i64 = 25        // a=op_tok, b=lhs, c=rhs
+const NK_UNARY: i64 = 26      // a=op_tok, b=inner (op=TK_MUT means &mut)
+const NK_CAST: i64 = 27       // a=inner, b=target_ty
+const NK_CALL: i64 = 28       // a=callee_sid, b=args_start, c=args_count
+const NK_METHOD: i64 = 29     // a=base_expr, b=method_sid, c=args_start, d=args_count
+const NK_FIELD: i64 = 30      // a=base_expr, b=field_sid
+const NK_INDEX: i64 = 31      // a=base_expr, b=idx_expr
+const NK_STRUCT_INIT: i64 = 32 // a=struct_sid, b=kv_start, c=kv_count (pairs of name_sid, expr)
+const NK_ARR_REPEAT: i64 = 33 // a=val_expr, b=count
+const NK_ARR_LIT: i64 = 34    // a=elems_start, b=elems_count
+
+// ---- Effect Bitmask ----
+const EFF_IO: i64 = 1
+const EFF_ALLOC: i64 = 2
+const EFF_FFI: i64 = 4
+const EFF_HW_IO: i64 = 8
+const EFF_MUT_GLOBAL: i64 = 16
+const EFF_NET: i64 = 32
+const EFF_PROC: i64 = 64
+const EFF_ENV: i64 = 128
+const EFF_TIME: i64 = 256
+const EFF_RAND: i64 = 512
+const EFF_CONCURRENT: i64 = 1024
+const EFF_BARE_FORBIDDEN: i64 = 2023 // io|alloc|ffi|net|proc|env|time|rand|concurrent
+
+// ---- Compile Modes ----
+const MODE_MANAGED: i64 = 0
+const MODE_BARE: i64 = 1
+
+// ---- Struct Strides ----
+const TOK_STRIDE: i64 = 5
+const NODE_STRIDE: i64 = 8
+const STRUCT_STRIDE: i64 = 4  // name_sid, fields_start, fields_count, is_packed
+const FIELD_STRIDE: i64 = 3   // name_sid, ty, idx
+const ENUM_STRIDE: i64 = 3    // name_sid, vars_start, vars_count
+const VAR_STRIDE: i64 = 2     // name_sid, val
+const CONST_STRIDE: i64 = 4   // name_sid, ty, val, is_neg
+const STATIC_STRIDE: i64 = 4  // name_sid, ty, is_mut, is_zero_arr
+const FN_STRIDE: i64 = 12     // name_sid, params_start, params_count, ret_ty, eff_mask, is_pure, is_extern, is_no_mangle, body_node, line, col, is_impl
+const PARAM_STRIDE: i64 = 3   // name_sid, ty, is_mut
+const LOCAL_STRIDE: i64 = 6   // name_sid, ty, is_mut, slot_id, is_moved, borrow_state (0=none,1=imm,2=mut)
+
+// ---- Dynamic Buffer Structs ----
+pub struct Compiler {
+    // Source & module loader
+    src_data: ptr,
+    src_len: i64,
+    src_cap: i64,
+    loaded_sids: ptr,
+    loaded_len: i64,
+    loaded_cap: i64,
+    active_sids: ptr,
+    active_len: i64,
+    active_cap: i64,
+    cur_file_sid: i64,
+    has_std_import: i64,
+    has_lifetime_err: i64,
+    lifetime_line: i64,
+    lifetime_col: i64,
+
+    // String pool (NUL-terminated byte arena + open-addressed FNV-1a table)
+    pool_data: ptr,
+    pool_len: i64,
+    pool_cap: i64,
+    pool_ht: ptr,
+    pool_ht_cap: i64,
+    pool_ht_used: i64,
+
+    // Tokens
+    toks: ptr,
+    toks_len: i64,
+    toks_cap: i64,
+    tok_pos: i64,
+
+    // AST nodes & child index buffer
+    nodes: ptr,
+    nodes_len: i64,
+    nodes_cap: i64,
+    kids: ptr,
+    kids_len: i64,
+    kids_cap: i64,
+
+    // Symbol tables
+    arr_types: ptr,
+    arr_types_len: i64,
+    arr_types_cap: i64,
+
+    structs: ptr,
+    structs_len: i64,
+    structs_cap: i64,
+    fields: ptr,
+    fields_len: i64,
+    fields_cap: i64,
+
+    enums: ptr,
+    enums_len: i64,
+    enums_cap: i64,
+    enum_vars: ptr,
+    enum_vars_len: i64,
+    enum_vars_cap: i64,
+
+    consts: ptr,
+    consts_len: i64,
+    consts_cap: i64,
+
+    statics: ptr,
+    statics_len: i64,
+    statics_cap: i64,
+
+    fns: ptr,
+    fns_len: i64,
+    fns_cap: i64,
+    params: ptr,
+    params_len: i64,
+    params_cap: i64,
+
+    // Active function locals (cleared per fn)
+    locals: ptr,
+    locals_len: i64,
+    locals_cap: i64,
+    scope_marks: ptr,
+    scope_len: i64,
+    scope_cap: i64,
+    cur_fn_idx: i64,
+    cur_unsafe_depth: i64,
+    cur_ret_ty: i64,
+    cur_eff_mask: i64,
+    cur_is_pure: i64,
+
+    // Diagnostics
+    err_count: i64,
+    warn_count: i64,
+
+    // Config
+    mode: i64,
+    check_ub: i64,
+    release: i64,
+    target_sid: i64,
+    linker_sid: i64,
+    raw_bin_sid: i64,
+    out_sid: i64,
+
+    // IR output buffers
+    ir_hdr: ptr,
+    ir_hdr_len: i64,
+    ir_hdr_cap: i64,
+    ir_body: ptr,
+    ir_body_len: i64,
+    ir_body_cap: i64,
+    ir_fn: ptr,
+    ir_fn_len: i64,
+    ir_fn_cap: i64,
+    ir_alloca: ptr,
+    ir_alloca_len: i64,
+    ir_alloca_cap: i64,
+
+    // IR string constants table (dedup by pool sid)
+    ir_strs: ptr,
+    ir_strs_len: i64,
+    ir_strs_cap: i64,
+
+    // Codegen counters & flags
+    reg_counter: i64,
+    lbl_counter: i64,
+    loop_break_lbl: ptr,
+    loop_cont_lbl: ptr,
+    loop_len: i64,
+    loop_cap: i64,
+    block_term: i64,
+    last_ty: i64,
+    decl_flags: i64,
+    cur_fn_uses_ub: i64,
+    uses_ub_any: i64,
+    uses_ub_oob: i64,
+    uses_ub_ovf: i64,
+    uses_mmio_r32: i64,
+    uses_mmio_w32: i64,
+    uses_mmio_r8: i64,
+    uses_mmio_w8: i64,
+    uses_print_str: i64,
+    uses_println_str: i64,
+    uses_print_i64: i64,
+    uses_print_u64: i64,
+    uses_print_f64: i64,
+    uses_print_hex: i64,
+    uses_calloc: i64,
+    uses_free: i64,
+    uses_memcpy: i64,
+    uses_memcmp: i64,
+    uses_strlen: i64,
+    uses_exit: i64,
+    uses_puts: i64,
+    uses_printf: i64,
+    uses_fflush: i64,
+    uses_sadd_ovf: i64,
+    uses_ssub_ovf: i64,
+    uses_smul_ovf: i64,
+    uses_str_eq: i64,
+    has_kernel_main: i64
+}
+
+// ---- Low-Level Memory Helpers ----
+pub fn buf_grow_bytes(p: ptr, len: i64, cap: i64, need_extra: i64) -> ptr
+    effects [alloc]
+{
+    let need = len + need_extra
+    if need <= cap {
+        return p
+    }
+    let mut ncap = cap * 2
+    if ncap < 64 { ncap = 64 }
+    while ncap < need {
+        ncap = ncap * 2
+    }
+    let np = alloc_bytes(ncap)
+    unsafe {
+        if len > 0 {
+            memcpy_bytes(np, p, len)
+        }
+        if cap > 0 {
+            free_bytes(p)
+        }
+    }
+    return np
+}
+
+pub fn grow_cap_bytes(cap: i64, len: i64, need_extra: i64) -> i64
+    effects [no_alloc]
+{
+    let need = len + need_extra
+    if need <= cap { return cap }
+    let mut ncap = cap * 2
+    if ncap < 64 { ncap = 64 }
+    while ncap < need { ncap = ncap * 2 }
+    return ncap
+}
+
+pub fn buf_grow_i64(p: ptr, len: i64, cap: i64, need_extra: i64) -> ptr
+    effects [alloc]
+{
+    let need = len + need_extra
+    if need <= cap { return p }
+    let mut ncap = cap * 2
+    if ncap < 64 { ncap = 64 }
+    while ncap < need { ncap = ncap * 2 }
+    let np = alloc_bytes(ncap * 8)
+    unsafe {
+        if len > 0 {
+            memcpy_bytes(np, p, len * 8)
+        }
+        if cap > 0 {
+            free_bytes(p)
+        }
+    }
+    return np
+}
+
+pub fn grow_cap_i64(cap: i64, len: i64, need_extra: i64) -> i64
+    effects [no_alloc]
+{
+    let need = len + need_extra
+    if need <= cap { return cap }
+    let mut ncap = cap * 2
+    if ncap < 64 { ncap = 64 }
+    while ncap < need { ncap = ncap * 2 }
+    return ncap
+}
+
+pub fn cstr_eq(a: ptr, b: ptr) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            let ca = ptr_read_u8(a, i)
+            let cb = ptr_read_u8(b, i)
+            if ca != cb { return false }
+            if ca == 0 { return true }
+            i += 1
+        }
+    }
+}
+
+pub fn cstr_starts_with(s: ptr, prefix: ptr) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            let cp = ptr_read_u8(prefix, i)
+            if cp == 0 { return true }
+            if ptr_read_u8(s, i) != cp { return false }
+            i += 1
+        }
+    }
+}
+
+pub fn slice_eq_cstr(buf: ptr, start: i64, slen: i64, lit: ptr) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    unsafe {
+        while i < slen {
+            let lb = ptr_read_u8(lit, i)
+            if lb == 0 { return false }
+            if ptr_read_u8(buf, start + i) != lb { return false }
+            i += 1
+        }
+        return ptr_read_u8(lit, slen) == 0
+    }
+}
+
+pub fn fnv1a_bytes(buf: ptr, start: i64, slen: i64) -> u64
+    effects [no_alloc]
+{
+    let mut h: u64 = 14695981039346656037
+    let mut i: i64 = 0
+    unsafe {
+        while i < slen {
+            let b = ptr_read_u8(buf, start + i) as u64
+            h = h ^ b
+            h = h * 1099511628211
+            i += 1
+        }
+    }
+    return h
+}
+
+// ---- Compiler Allocation ----
+pub fn cx_new() -> Compiler
+    effects [alloc]
+{
+    let pool_cap: i64 = 4096
+    let pool_buf = alloc_bytes(pool_cap)
+    unsafe { ptr_write_u8(pool_buf, 0, 0) }
+    let ht_cap: i64 = 1024
+    let ht_buf = alloc_bytes(ht_cap * 8)
+
+    let mut cx = Compiler {
+        src_data: u64_to_ptr(0), src_len: 0, src_cap: 0,
+        loaded_sids: u64_to_ptr(0), loaded_len: 0, loaded_cap: 0,
+        active_sids: u64_to_ptr(0), active_len: 0, active_cap: 0,
+        cur_file_sid: 0, has_std_import: 0,
+        has_lifetime_err: 0, lifetime_line: 0, lifetime_col: 0,
+        pool_data: pool_buf, pool_len: 1, pool_cap: pool_cap,
+        pool_ht: ht_buf, pool_ht_cap: ht_cap, pool_ht_used: 0,
+        toks: u64_to_ptr(0), toks_len: 0, toks_cap: 0, tok_pos: 0,
+        nodes: u64_to_ptr(0), nodes_len: 0, nodes_cap: 0,
+        kids: u64_to_ptr(0), kids_len: 0, kids_cap: 0,
+        arr_types: u64_to_ptr(0), arr_types_len: 0, arr_types_cap: 0,
+        structs: u64_to_ptr(0), structs_len: 0, structs_cap: 0,
+        fields: u64_to_ptr(0), fields_len: 0, fields_cap: 0,
+        enums: u64_to_ptr(0), enums_len: 0, enums_cap: 0,
+        enum_vars: u64_to_ptr(0), enum_vars_len: 0, enum_vars_cap: 0,
+        consts: u64_to_ptr(0), consts_len: 0, consts_cap: 0,
+        statics: u64_to_ptr(0), statics_len: 0, statics_cap: 0,
+        fns: u64_to_ptr(0), fns_len: 0, fns_cap: 0,
+        params: u64_to_ptr(0), params_len: 0, params_cap: 0,
+        locals: u64_to_ptr(0), locals_len: 0, locals_cap: 0,
+        scope_marks: u64_to_ptr(0), scope_len: 0, scope_cap: 0,
+        cur_fn_idx: -1, cur_unsafe_depth: 0, cur_ret_ty: TY_VOID,
+        cur_eff_mask: 0, cur_is_pure: 0,
+        err_count: 0, warn_count: 0,
+        mode: MODE_MANAGED, check_ub: 0, release: 0,
+        target_sid: 0, linker_sid: 0, raw_bin_sid: 0, out_sid: 0,
+        ir_hdr: u64_to_ptr(0), ir_hdr_len: 0, ir_hdr_cap: 0,
+        ir_body: u64_to_ptr(0), ir_body_len: 0, ir_body_cap: 0,
+        ir_fn: u64_to_ptr(0), ir_fn_len: 0, ir_fn_cap: 0,
+        ir_alloca: u64_to_ptr(0), ir_alloca_len: 0, ir_alloca_cap: 0,
+        ir_strs: u64_to_ptr(0), ir_strs_len: 0, ir_strs_cap: 0,
+        reg_counter: 0, lbl_counter: 0,
+        loop_break_lbl: u64_to_ptr(0), loop_cont_lbl: u64_to_ptr(0),
+        loop_len: 0, loop_cap: 0,
+        block_term: 0, last_ty: TY_VOID, decl_flags: 0,
+        cur_fn_uses_ub: 0, uses_ub_any: 0, uses_ub_oob: 0, uses_ub_ovf: 0,
+        uses_mmio_r32: 0, uses_mmio_w32: 0, uses_mmio_r8: 0, uses_mmio_w8: 0,
+        uses_print_str: 0, uses_println_str: 0, uses_print_i64: 0,
+        uses_print_u64: 0, uses_print_f64: 0, uses_print_hex: 0,
+        uses_calloc: 0, uses_free: 0, uses_memcpy: 0, uses_memcmp: 0,
+        uses_strlen: 0, uses_exit: 0, uses_puts: 0, uses_printf: 0,
+        uses_fflush: 0, uses_sadd_ovf: 0, uses_ssub_ovf: 0, uses_smul_ovf: 0,
+        uses_str_eq: 0, has_kernel_main: 0
+    }
+    cx.target_sid = pool_add_cstr(&mut cx, "x86_64-pc-windows-msvc")
+    return cx
+}
+
+// ---- String Pool ----
+pub fn pool_rehash(cx: &mut Compiler)
+    effects [alloc]
+{
+    let ncap = cx.pool_ht_cap * 2
+    let nht = alloc_bytes(ncap * 8)
+    let mask = ncap - 1
+    let mut i: i64 = 0
+    while i < cx.pool_ht_cap {
+        let mut sid: i64 = 0
+        unsafe { sid = ptr_read_u64(cx.pool_ht, i) as i64 }
+        if sid != 0 {
+            let p = ptr_add(cx.pool_data, sid)
+            let slen = cstr_len(p)
+            let mut slot = (fnv1a_bytes(cx.pool_data, sid, slen) as i64) & mask
+            if slot < 0 { slot = 0 - slot }
+            unsafe {
+                while (ptr_read_u64(nht, slot) as i64) != 0 {
+                    slot = (slot + 1) & mask
+                }
+                ptr_write_u64(nht, slot, sid as u64)
+            }
+        }
+        i += 1
+    }
+    unsafe { free_bytes(cx.pool_ht) }
+    cx.pool_ht = nht
+    cx.pool_ht_cap = ncap
+}
+
+pub fn pool_add_slice(cx: &mut Compiler, buf: ptr, start: i64, slen: i64) -> i64
+    effects [alloc]
+{
+    if slen == 0 { return 0 }
+    if (cx.pool_ht_used + 1) * 2 >= cx.pool_ht_cap {
+        pool_rehash(cx)
+    }
+    let h = fnv1a_bytes(buf, start, slen)
+    let mask = cx.pool_ht_cap - 1
+    let mut slot = (h as i64) & mask
+    if slot < 0 { slot = 0 - slot }
+    unsafe {
+        loop {
+            let cand = ptr_read_u64(cx.pool_ht, slot) as i64
+            if cand == 0 { break }
+            let cp = ptr_add(cx.pool_data, cand)
+            let clen = cstr_len(cp)
+            if clen == slen && memcmp_bytes(cp, ptr_add(buf, start), slen) == 0 {
+                return cand
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    let ncap = grow_cap_bytes(cx.pool_cap, cx.pool_len, slen + 1)
+    cx.pool_data = buf_grow_bytes(cx.pool_data, cx.pool_len, cx.pool_cap, slen + 1)
+    cx.pool_cap = ncap
+    let sid = cx.pool_len
+    unsafe {
+        memcpy_bytes(ptr_add(cx.pool_data, sid), ptr_add(buf, start), slen)
+        ptr_write_u8(cx.pool_data, sid + slen, 0)
+        ptr_write_u64(cx.pool_ht, slot, sid as u64)
+    }
+    cx.pool_len += slen + 1
+    cx.pool_ht_used += 1
+    return sid
+}
+
+pub fn pool_add_cstr(cx: &mut Compiler, s: ptr) -> i64
+    effects [alloc]
+{
+    return pool_add_slice(cx, s, 0, cstr_len(s))
+}
+
+pub fn pool_ptr(cx: &Compiler, sid: i64) -> ptr
+    effects [no_alloc]
+{
+    return ptr_add(cx.pool_data, sid)
+}
+
+pub fn pool_len_of(cx: &Compiler, sid: i64) -> i64
+    effects [no_alloc]
+{
+    if sid <= 0 { return 0 }
+    return cstr_len(ptr_add(cx.pool_data, sid))
+}
+
+pub fn pool_eq_cstr(cx: &Compiler, sid: i64, lit: ptr) -> bool
+    effects [no_alloc]
+{
+    return cstr_eq(ptr_add(cx.pool_data, sid), lit)
+}
+
+pub fn pool_starts_with(cx: &Compiler, sid: i64, prefix: ptr) -> bool
+    effects [no_alloc]
+{
+    return cstr_starts_with(ptr_add(cx.pool_data, sid), prefix)
+}
+
+// ---- Diagnostics ----
+pub fn emit_err(cx: &mut Compiler, code: ptr, line: i64, col: i64, msg: ptr)
+    effects [io]
+{
+    cx.err_count += 1
+    print_str("error[")
+    print_str(code)
+    print_str("] line ")
+    print_i64(line)
+    print_str(":")
+    print_i64(col)
+    print_str(": ")
+    println_str(msg)
+}
+
+pub fn emit_err_name(cx: &mut Compiler, code: ptr, line: i64, col: i64, msg: ptr, name_sid: i64)
+    effects [io]
+{
+    cx.err_count += 1
+    print_str("error[")
+    print_str(code)
+    print_str("] line ")
+    print_i64(line)
+    print_str(":")
+    print_i64(col)
+    print_str(": ")
+    print_str(msg)
+    print_str(" `")
+    print_str(pool_ptr(cx, name_sid))
+    println_str("`")
+}
+
+// ---- Token Helpers ----
+pub fn tok_push(cx: &mut Compiler, kind: i64, val: i64, line: i64, col: i64, extra: i64)
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.toks_cap, cx.toks_len, TOK_STRIDE)
+    cx.toks = buf_grow_i64(cx.toks, cx.toks_len, cx.toks_cap, TOK_STRIDE)
+    cx.toks_cap = ncap
+    let i = cx.toks_len
+    unsafe {
+        ptr_write_u64(cx.toks, i, kind as u64)
+        ptr_write_u64(cx.toks, i + 1, val as u64)
+        ptr_write_u64(cx.toks, i + 2, line as u64)
+        ptr_write_u64(cx.toks, i + 3, col as u64)
+        ptr_write_u64(cx.toks, i + 4, extra as u64)
+    }
+    cx.toks_len += TOK_STRIDE
+}
+
+pub fn tok_count(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return cx.toks_len / TOK_STRIDE
+}
+
+pub fn tok_kind_at(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    if idx < 0 || idx * TOK_STRIDE >= cx.toks_len { return TK_EOF }
+    unsafe { return ptr_read_u64(cx.toks, idx * TOK_STRIDE) as i64 }
+}
+
+pub fn tok_val_at(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    if idx < 0 || idx * TOK_STRIDE >= cx.toks_len { return 0 }
+    unsafe { return ptr_read_u64(cx.toks, idx * TOK_STRIDE + 1) as i64 }
+}
+
+pub fn tok_line_at(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    if idx < 0 || idx * TOK_STRIDE >= cx.toks_len { return 1 }
+    unsafe { return ptr_read_u64(cx.toks, idx * TOK_STRIDE + 2) as i64 }
+}
+
+pub fn tok_col_at(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    if idx < 0 || idx * TOK_STRIDE >= cx.toks_len { return 1 }
+    unsafe { return ptr_read_u64(cx.toks, idx * TOK_STRIDE + 3) as i64 }
+}
+
+// ---- AST Helpers ----
+pub fn node_new(cx: &mut Compiler, kind: i64, line: i64, col: i64, a: i64, b: i64, c: i64, d: i64) -> i64
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.nodes_cap, cx.nodes_len, NODE_STRIDE)
+    cx.nodes = buf_grow_i64(cx.nodes, cx.nodes_len, cx.nodes_cap, NODE_STRIDE)
+    cx.nodes_cap = ncap
+    let i = cx.nodes_len
+    unsafe {
+        ptr_write_u64(cx.nodes, i, kind as u64)
+        ptr_write_u64(cx.nodes, i + 1, line as u64)
+        ptr_write_u64(cx.nodes, i + 2, col as u64)
+        ptr_write_u64(cx.nodes, i + 3, a as u64)
+        ptr_write_u64(cx.nodes, i + 4, b as u64)
+        ptr_write_u64(cx.nodes, i + 5, c as u64)
+        ptr_write_u64(cx.nodes, i + 6, d as u64)
+        ptr_write_u64(cx.nodes, i + 7, 0)
+    }
+    cx.nodes_len += NODE_STRIDE
+    return i / NODE_STRIDE
+}
+
+pub fn nd_get(cx: &Compiler, id: i64, slot: i64) -> i64
+    effects [no_alloc]
+{
+    if id < 0 { return 0 }
+    unsafe { return ptr_read_u64(cx.nodes, id * NODE_STRIDE + slot) as i64 }
+}
+
+pub fn nd_set(cx: &mut Compiler, id: i64, slot: i64, val: i64)
+    effects [no_alloc]
+{
+    if id < 0 { return }
+    unsafe { ptr_write_u64(cx.nodes, id * NODE_STRIDE + slot, val as u64) }
+}
+
+pub fn kid_push(cx: &mut Compiler, val: i64) -> i64
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.kids_cap, cx.kids_len, 1)
+    cx.kids = buf_grow_i64(cx.kids, cx.kids_len, cx.kids_cap, 1)
+    cx.kids_cap = ncap
+    let idx = cx.kids_len
+    unsafe { ptr_write_u64(cx.kids, idx, val as u64) }
+    cx.kids_len += 1
+    return idx
+}
+
+pub fn kid_get(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.kids, idx) as i64 }
+}
+
+pub fn kid_reserve_copy(cx: &mut Compiler, tmp: ptr, count: i64) -> i64
+    effects [alloc]
+{
+    if count <= 0 { return cx.kids_len }
+    let start = cx.kids_len
+    let ncap = grow_cap_i64(cx.kids_cap, cx.kids_len, count)
+    cx.kids = buf_grow_i64(cx.kids, cx.kids_len, cx.kids_cap, count)
+    cx.kids_cap = ncap
+    unsafe {
+        memcpy_bytes(ptr_add(cx.kids, start * 8), tmp, count * 8)
+    }
+    cx.kids_len += count
+    return start
+}
+
+// ---- Array Type Table ----
+pub fn arr_type_intern(cx: &mut Compiler, elem_ty: i64, count: i64) -> i64
+    effects [alloc]
+{
+    let mut i: i64 = 0
+    while i < cx.arr_types_len {
+        let mut et: i64 = 0
+        let mut cn: i64 = 0
+        unsafe {
+            et = ptr_read_u64(cx.arr_types, i) as i64
+            cn = ptr_read_u64(cx.arr_types, i + 1) as i64
+        }
+        if et == elem_ty && cn == count {
+            return TY_ARRAY_BASE + (i / 2)
+        }
+        i += 2
+    }
+    let ncap = grow_cap_i64(cx.arr_types_cap, cx.arr_types_len, 2)
+    cx.arr_types = buf_grow_i64(cx.arr_types, cx.arr_types_len, cx.arr_types_cap, 2)
+    cx.arr_types_cap = ncap
+    let idx = cx.arr_types_len / 2
+    unsafe {
+        ptr_write_u64(cx.arr_types, cx.arr_types_len, elem_ty as u64)
+        ptr_write_u64(cx.arr_types, cx.arr_types_len + 1, count as u64)
+    }
+    cx.arr_types_len += 2
+    return TY_ARRAY_BASE + idx
+}
+
+pub fn arr_elem_ty(cx: &Compiler, ty: i64) -> i64
+    effects [no_alloc]
+{
+    let idx = ty - TY_ARRAY_BASE
+    unsafe { return ptr_read_u64(cx.arr_types, idx * 2) as i64 }
+}
+
+pub fn arr_count(cx: &Compiler, ty: i64) -> i64
+    effects [no_alloc]
+{
+    let idx = ty - TY_ARRAY_BASE
+    unsafe { return ptr_read_u64(cx.arr_types, idx * 2 + 1) as i64 }
+}
+
+// ---- Symbol Table Accessors ----
+pub fn find_struct(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let n = cx.structs_len / STRUCT_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.structs, i * STRUCT_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn find_struct_field(cx: &Compiler, struct_idx: i64, field_sid: i64) -> i64
+    effects [no_alloc]
+{
+    if struct_idx < 0 { return -1 }
+    let base = struct_idx * STRUCT_STRIDE
+    let mut fs: i64 = 0
+    let mut fc: i64 = 0
+    unsafe {
+        fs = ptr_read_u64(cx.structs, base + 1) as i64
+        fc = ptr_read_u64(cx.structs, base + 2) as i64
+    }
+    let mut i: i64 = 0
+    while i < fc {
+        let mut nf: i64 = 0
+        unsafe { nf = ptr_read_u64(cx.fields, (fs + i) * FIELD_STRIDE) as i64 }
+        if nf == field_sid { return fs + i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn field_ty(cx: &Compiler, fidx: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.fields, fidx * FIELD_STRIDE + 1) as i64 }
+}
+
+pub fn field_pos(cx: &Compiler, fidx: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.fields, fidx * FIELD_STRIDE + 2) as i64 }
+}
+
+pub fn find_enum(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let n = cx.enums_len / ENUM_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.enums, i * ENUM_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn find_const(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let n = cx.consts_len / CONST_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.consts, i * CONST_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn find_static(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let n = cx.statics_len / STATIC_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.statics, i * STATIC_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn find_fn(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let n = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.fns, i * FN_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn fn_get(cx: &Compiler, fidx: i64, slot: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.fns, fidx * FN_STRIDE + slot) as i64 }
+}
+
+pub fn fn_set(cx: &mut Compiler, fidx: i64, slot: i64, val: i64)
+    effects [no_alloc]
+{
+    unsafe { ptr_write_u64(cx.fns, fidx * FN_STRIDE + slot, val as u64) }
+}
+
+pub fn param_get(cx: &Compiler, pidx: i64, slot: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.params, pidx * PARAM_STRIDE + slot) as i64 }
+}
+
+pub fn local_push(cx: &mut Compiler, name_sid: i64, ty: i64, is_mut: i64, slot_id: i64) -> i64
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.locals_cap, cx.locals_len, LOCAL_STRIDE)
+    cx.locals = buf_grow_i64(cx.locals, cx.locals_len, cx.locals_cap, LOCAL_STRIDE)
+    cx.locals_cap = ncap
+    let i = cx.locals_len
+    unsafe {
+        ptr_write_u64(cx.locals, i, name_sid as u64)
+        ptr_write_u64(cx.locals, i + 1, ty as u64)
+        ptr_write_u64(cx.locals, i + 2, is_mut as u64)
+        ptr_write_u64(cx.locals, i + 3, slot_id as u64)
+        ptr_write_u64(cx.locals, i + 4, 0)
+        ptr_write_u64(cx.locals, i + 5, 0)
+    }
+    cx.locals_len += LOCAL_STRIDE
+    return i / LOCAL_STRIDE
+}
+
+pub fn find_local(cx: &Compiler, name_sid: i64) -> i64
+    effects [no_alloc]
+{
+    let mut i = (cx.locals_len / LOCAL_STRIDE) - 1
+    while i >= 0 {
+        let mut s: i64 = 0
+        unsafe { s = ptr_read_u64(cx.locals, i * LOCAL_STRIDE) as i64 }
+        if s == name_sid { return i }
+        i -= 1
+    }
+    return -1
+}
+
+pub fn local_get(cx: &Compiler, lidx: i64, slot: i64) -> i64
+    effects [no_alloc]
+{
+    unsafe { return ptr_read_u64(cx.locals, lidx * LOCAL_STRIDE + slot) as i64 }
+}
+
+pub fn local_set(cx: &mut Compiler, lidx: i64, slot: i64, val: i64)
+    effects [no_alloc]
+{
+    unsafe { ptr_write_u64(cx.locals, lidx * LOCAL_STRIDE + slot, val as u64) }
+}
+
+pub fn scope_push(cx: &mut Compiler)
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.scope_cap, cx.scope_len, 1)
+    cx.scope_marks = buf_grow_i64(cx.scope_marks, cx.scope_len, cx.scope_cap, 1)
+    cx.scope_cap = ncap
+    unsafe { ptr_write_u64(cx.scope_marks, cx.scope_len, (cx.locals_len / LOCAL_STRIDE) as u64) }
+    cx.scope_len += 1
+}
+
+pub fn scope_pop(cx: &mut Compiler)
+    effects [no_alloc]
+{
+    if cx.scope_len <= 0 { return }
+    cx.scope_len -= 1
+    let mut mark: i64 = 0
+    unsafe { mark = ptr_read_u64(cx.scope_marks, cx.scope_len) as i64 }
+    cx.locals_len = mark * LOCAL_STRIDE
+}
+
+// ---- Type Classification ----
+pub pure fn ty_is_signed_int(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty == TY_I8 || ty == TY_I16 || ty == TY_I32 || ty == TY_I64
+}
+
+pub pure fn ty_is_unsigned_int(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty == TY_U8 || ty == TY_U16 || ty == TY_U32 || ty == TY_U64
+}
+
+pub pure fn ty_is_int(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty_is_signed_int(ty) || ty_is_unsigned_int(ty)
+}
+
+pub pure fn ty_is_float(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty == TY_F32 || ty == TY_F64
+}
+
+pub pure fn ty_is_ptr(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty == TY_PTR || (ty >= TY_REF_STRUCT_BASE && ty < TY_ENUM_BASE) || (ty >= TY_PTR_BASE && ty < TY_REF_BASE) || ty >= TY_REF_BASE
+}
+
+pub pure fn ty_is_struct_val(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty >= TY_STRUCT_BASE && ty < TY_REF_STRUCT_BASE
+}
+
+pub pure fn ty_is_struct_ref(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty >= TY_REF_STRUCT_BASE && ty < TY_ENUM_BASE
+}
+
+pub pure fn ty_is_array(ty: i64) -> bool
+    effects [no_alloc]
+{
+    return ty >= TY_ARRAY_BASE && ty < TY_PTR_BASE
+}
+
+pub pure fn ty_bits(ty: i64) -> i64
+    effects [no_alloc]
+{
+    if ty == TY_BOOL { return 1 }
+    if ty == TY_I8 || ty == TY_U8 { return 8 }
+    if ty == TY_I16 || ty == TY_U16 { return 16 }
+    if ty == TY_I32 || ty == TY_U32 || ty == TY_F32 { return 32 }
+    if ty == TY_I64 || ty == TY_U64 || ty == TY_F64 { return 64 }
+    return 64
+}
+
+// ---- IR String Buffer Helpers (0=hdr, 1=body, 2=fn, 3=alloca) ----
+pub fn ir_append_bytes(cx: &mut Compiler, which: i64, s: ptr, n: i64)
+    effects [alloc]
+{
+    if n <= 0 { return }
+    if which == 0 {
+        let ncap = grow_cap_bytes(cx.ir_hdr_cap, cx.ir_hdr_len, n + 1)
+        cx.ir_hdr = buf_grow_bytes(cx.ir_hdr, cx.ir_hdr_len, cx.ir_hdr_cap, n + 1)
+        cx.ir_hdr_cap = ncap
+        unsafe {
+            memcpy_bytes(ptr_add(cx.ir_hdr, cx.ir_hdr_len), s, n)
+            ptr_write_u8(cx.ir_hdr, cx.ir_hdr_len + n, 0)
+        }
+        cx.ir_hdr_len += n
+    } else if which == 1 {
+        let ncap = grow_cap_bytes(cx.ir_body_cap, cx.ir_body_len, n + 1)
+        cx.ir_body = buf_grow_bytes(cx.ir_body, cx.ir_body_len, cx.ir_body_cap, n + 1)
+        cx.ir_body_cap = ncap
+        unsafe {
+            memcpy_bytes(ptr_add(cx.ir_body, cx.ir_body_len), s, n)
+            ptr_write_u8(cx.ir_body, cx.ir_body_len + n, 0)
+        }
+        cx.ir_body_len += n
+    } else if which == 2 {
+        let ncap = grow_cap_bytes(cx.ir_fn_cap, cx.ir_fn_len, n + 1)
+        cx.ir_fn = buf_grow_bytes(cx.ir_fn, cx.ir_fn_len, cx.ir_fn_cap, n + 1)
+        cx.ir_fn_cap = ncap
+        unsafe {
+            memcpy_bytes(ptr_add(cx.ir_fn, cx.ir_fn_len), s, n)
+            ptr_write_u8(cx.ir_fn, cx.ir_fn_len + n, 0)
+        }
+        cx.ir_fn_len += n
+    } else {
+        let ncap = grow_cap_bytes(cx.ir_alloca_cap, cx.ir_alloca_len, n + 1)
+        cx.ir_alloca = buf_grow_bytes(cx.ir_alloca, cx.ir_alloca_len, cx.ir_alloca_cap, n + 1)
+        cx.ir_alloca_cap = ncap
+        unsafe {
+            memcpy_bytes(ptr_add(cx.ir_alloca, cx.ir_alloca_len), s, n)
+            ptr_write_u8(cx.ir_alloca, cx.ir_alloca_len + n, 0)
+        }
+        cx.ir_alloca_len += n
+    }
+}
+
+pub fn ir_s(cx: &mut Compiler, which: i64, s: ptr)
+    effects [alloc]
+{
+    ir_append_bytes(cx, which, s, cstr_len(s))
+}
+
+pub fn ir_sid(cx: &mut Compiler, which: i64, sid: i64)
+    effects [alloc]
+{
+    let p = pool_ptr(cx, sid)
+    ir_append_bytes(cx, which, p, cstr_len(p))
+}
+
+pub fn ir_ch(cx: &mut Compiler, which: i64, ch: u8)
+    effects [alloc]
+{
+    let mut b: u8[2] = [0; 2]
+    b[0] = ch
+    ir_append_bytes(cx, which, &b[0], 1)
+}
+
+pub fn ir_i64(cx: &mut Compiler, which: i64, val: i64)
+    effects [alloc]
+{
+    if val == 0 {
+        ir_ch(cx, which, 48)
+        return
+    }
+    let mut neg = false
+    let mut x = val
+    if x < 0 {
+        neg = true
+        ir_ch(cx, which, 45)
+    }
+    let mut tmp: u8[24] = [0; 24]
+    let mut cnt: i64 = 0
+    while x != 0 {
+        let mut d = x % 10
+        if neg { d = 0 - d }
+        tmp[cnt] = (48 + d) as u8
+        cnt += 1
+        x = x / 10
+    }
+    let mut i = cnt - 1
+    while i >= 0 {
+        ir_ch(cx, which, tmp[i])
+        i -= 1
+    }
+}
+
+pub fn ir_hex2(cx: &mut Compiler, which: i64, byte: u8)
+    effects [alloc]
+{
+    let hi = (byte >> 4) & 15
+    let lo = byte & 15
+    let mut hc: u8 = 48 + hi
+    if hi >= 10 { hc = 65 + (hi - 10) }
+    let mut lc: u8 = 48 + lo
+    if lo >= 10 { lc = 65 + (lo - 10) }
+    ir_ch(cx, which, hc)
+    ir_ch(cx, which, lc)
+}
+
+pub fn ir_nl(cx: &mut Compiler, which: i64)
+    effects [alloc]
+{
+    ir_ch(cx, which, 10)
+}
+
+// ---- Name Concatenation Helper (pool-interned) ----
+pub fn pool_join3(cx: &mut Compiler, a: ptr, b: ptr, c: ptr) -> i64
+    effects [alloc]
+{
+    let la = cstr_len(a)
+    let lb = cstr_len(b)
+    let lc = cstr_len(c)
+    let tot = la + lb + lc
+    let tmp = alloc_bytes(tot + 1)
+    unsafe {
+        if la > 0 { memcpy_bytes(tmp, a, la) }
+        if lb > 0 { memcpy_bytes(ptr_add(tmp, la), b, lb) }
+        if lc > 0 { memcpy_bytes(ptr_add(tmp, la + lb), c, lc) }
+        ptr_write_u8(tmp, tot, 0)
+    }
+    let sid = pool_add_slice(cx, tmp, 0, tot)
+    free_bytes(tmp)
+    return sid
+}
+
+pub fn pool_join_dir(cx: &mut Compiler, dir_sid: i64, rel_sid: i64) -> i64
+    effects [alloc]
+{
+    let rel = pool_ptr(cx, rel_sid)
+    // Absolute path check (Unix / or Windows C:/)
+    let mut r0: u8 = 0
+    let mut r1: u8 = 0
+    unsafe {
+        r0 = ptr_read_u8(rel, 0)
+        if r0 != 0 { r1 = ptr_read_u8(rel, 1) }
+    }
+    if r0 == 47 || r0 == 92 || r1 == 58 {
+        return rel_sid
+    }
+    if dir_sid == 0 { return rel_sid }
+    let dir = pool_ptr(cx, dir_sid)
+    if cstr_len(dir) == 0 { return rel_sid }
+    return pool_join3(cx, dir, "/", rel)
+}
+
+pub fn dir_of_path(cx: &mut Compiler, path_sid: i64) -> i64
+    effects [alloc]
+{
+    let p = pool_ptr(cx, path_sid)
+    let n = cstr_len(p)
+    let mut last_sep: i64 = -1
+    let mut i: i64 = 0
+    unsafe {
+        while i < n {
+            let ch = ptr_read_u8(p, i)
+            if ch == 47 || ch == 92 { last_sep = i }
+            i += 1
+        }
+    }
+    if last_sep < 0 { return 0 }
+    if last_sep == 0 { return pool_add_slice(cx, p, 0, 1) }
+    return pool_add_slice(cx, p, 0, last_sep)
+}
+
+pub fn sh_read_file(path: ptr, out_len: &mut i64) -> ptr
+    effects [alloc, io, ffi]
+{
+    *out_len = 0
+    let mut fp: ptr = u64_to_ptr(0)
+    unsafe {
+        fp = fopen(path, "rb")
+    }
+    if ptr_to_u64(fp) == 0 {
+        return u64_to_ptr(0)
+    }
+    let mut fsize: i64 = 0
+    unsafe {
+        let _ = fseek(fp, 0, 2)
+        fsize = ftell(fp)
+        let _ = fseek(fp, 0, 0)
+    }
+    if fsize < 0 {
+        unsafe { let _ = fclose(fp) }
+        return u64_to_ptr(0)
+    }
+    let buf = alloc_bytes(fsize + 1)
+    let mut n: u64 = 0
+    unsafe {
+        if fsize > 0 {
+            n = fread(buf, 1, fsize as u64, fp)
+        }
+        ptr_write_u8(buf, n as i64, 0)
+        let _ = fclose(fp)
+    }
+    *out_len = n as i64
+    return buf
+}
+
+pub fn file_write_all_bytes(path: ptr, data: ptr, len: i64) -> bool
+    effects [io, ffi]
+{
+    let mut fp: ptr = u64_to_ptr(0)
+    unsafe { fp = fopen(path, "wb") }
+    if ptr_to_u64(fp) == 0 { return false }
+    let mut w: u64 = 0
+    unsafe {
+        if len > 0 {
+            w = fwrite(data, 1, len as u64, fp)
+        }
+        let _ = fclose(fp)
+    }
+    return (w as i64) == len
+}

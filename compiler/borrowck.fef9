@@ -1,0 +1,221 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Ownership & Borrow Checker
+// Enforces E0401 (no manual lifetimes), E0402 (alias conflict), E0403 (UAM).
+// ============================================================================
+
+pub fn bc_check_call_borrows(cx: &mut Compiler, args_start: i64, args_count: i64, ln: i64, cl: i64)
+    effects [io]
+{
+    // Detect overlapping `&mut x` with `&x` or `&mut x` in the same call
+    let mut i: i64 = 0
+    while i < args_count {
+        let ai = kid_get(cx, args_start + i)
+        if nd_get(cx, ai, 0) == NK_UNARY {
+            let op_i = nd_get(cx, ai, 3)
+            let in_i = nd_get(cx, ai, 4)
+            if op_i == TK_MUT && nd_get(cx, in_i, 0) == NK_IDENT {
+                let target_sid = nd_get(cx, in_i, 3)
+                let mut j: i64 = 0
+                while j < args_count {
+                    if j != i {
+                        let aj = kid_get(cx, args_start + j)
+                        if nd_get(cx, aj, 0) == NK_UNARY {
+                            let op_j = nd_get(cx, aj, 3)
+                            let in_j = nd_get(cx, aj, 4)
+                            if (op_j == TK_AMP || op_j == TK_MUT) && nd_get(cx, in_j, 0) == NK_IDENT {
+                                if nd_get(cx, in_j, 3) == target_sid {
+                                    emit_err_name(cx, "E0402", ln, cl, "Conflicting overlapping mutable borrow of", target_sid)
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    j += 1
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn bc_expr(cx: &mut Compiler, id: i64)
+    effects [io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let ln = nd_get(cx, id, 1)
+    let cl = nd_get(cx, id, 2)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_IDENT {
+        let li = find_local(cx, a)
+        if li >= 0 && local_get(cx, li, 4) != 0 {
+            emit_err_name(cx, "E0403", ln, cl, "Use of moved value", a)
+        }
+        return
+    }
+    if kind == NK_UNARY {
+        bc_expr(cx, b)
+        return
+    }
+    if kind == NK_CAST {
+        bc_expr(cx, a)
+        return
+    }
+    if kind == NK_BIN {
+        bc_expr(cx, b)
+        bc_expr(cx, c)
+        return
+    }
+    if kind == NK_CALL {
+        bc_check_call_borrows(cx, b, c, ln, cl)
+        let mut k: i64 = 0
+        while k < c {
+            bc_expr(cx, kid_get(cx, b + k))
+            k += 1
+        }
+        return
+    }
+    if kind == NK_METHOD {
+        bc_expr(cx, a)
+        bc_check_call_borrows(cx, c, d, ln, cl)
+        let mut k: i64 = 0
+        while k < d {
+            bc_expr(cx, kid_get(cx, c + k))
+            k += 1
+        }
+        return
+    }
+    if kind == NK_FIELD {
+        bc_expr(cx, a)
+        return
+    }
+    if kind == NK_INDEX {
+        bc_expr(cx, a)
+        bc_expr(cx, b)
+        return
+    }
+    if kind == NK_STRUCT_INIT {
+        let mut k: i64 = 0
+        while k < c {
+            bc_expr(cx, kid_get(cx, b + k * 2 + 1))
+            k += 1
+        }
+        return
+    }
+    if kind == NK_ARR_REPEAT {
+        bc_expr(cx, a)
+        return
+    }
+    if kind == NK_ARR_LIT {
+        let mut k: i64 = 0
+        while k < b {
+            bc_expr(cx, kid_get(cx, a + k))
+            k += 1
+        }
+        return
+    }
+}
+
+pub fn bc_stmt(cx: &mut Compiler, id: i64)
+    effects [alloc, io]
+{
+    if id < 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+
+    if kind == NK_BLOCK {
+        scope_push(cx)
+        let mut k: i64 = 0
+        while k < b {
+            bc_stmt(cx, kid_get(cx, a + k))
+            k += 1
+        }
+        scope_pop(cx)
+        return
+    }
+    if kind == NK_LET {
+        if d >= 0 {
+            bc_expr(cx, d)
+            // Track move of struct value local into another local
+            if nd_get(cx, d, 0) == NK_IDENT && ty_is_struct_val(nd_get(cx, d, 7)) {
+                let src_li = find_local(cx, nd_get(cx, d, 3))
+                if src_li >= 0 {
+                    local_set(cx, src_li, 4, 1)
+                }
+            }
+        }
+        let _ = local_push(cx, a, nd_get(cx, id, 7), b, 0)
+        return
+    }
+    if kind == NK_ASSIGN {
+        bc_expr(cx, b)
+        // Reassigning a moved variable restores it
+        if nd_get(cx, a, 0) == NK_IDENT {
+            let li = find_local(cx, nd_get(cx, a, 3))
+            if li >= 0 { local_set(cx, li, 4, 0) }
+        }
+        return
+    }
+    if kind == NK_IF {
+        bc_expr(cx, a)
+        bc_stmt(cx, b)
+        if c >= 0 { bc_stmt(cx, c) }
+        return
+    }
+    if kind == NK_WHILE {
+        bc_expr(cx, a)
+        bc_stmt(cx, b)
+        return
+    }
+    if kind == NK_FOR {
+        bc_expr(cx, b)
+        bc_expr(cx, c)
+        scope_push(cx)
+        let _ = local_push(cx, a, TY_I64, 0, 0)
+        bc_stmt(cx, d)
+        scope_pop(cx)
+        return
+    }
+    if kind == NK_LOOP {
+        bc_stmt(cx, a)
+        return
+    }
+    if kind == NK_RETURN {
+        if a >= 0 { bc_expr(cx, a) }
+        return
+    }
+    if kind == NK_EXPR_STMT {
+        bc_expr(cx, a)
+        return
+    }
+}
+
+pub fn borrowcheck_program(cx: &mut Compiler)
+    effects [alloc, io]
+{
+    let n = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n {
+        if fn_get(cx, i, 6) != 0 { i += 1; continue }
+        cx.locals_len = 0
+        cx.scope_len = 0
+        let pstart = fn_get(cx, i, 1)
+        let pcnt = fn_get(cx, i, 2)
+        let mut p: i64 = 0
+        while p < pcnt {
+            let _ = local_push(cx, param_get(cx, pstart + p, 0), param_get(cx, pstart + p, 1), param_get(cx, pstart + p, 2), 0)
+            p += 1
+        }
+        bc_stmt(cx, fn_get(cx, i, 8))
+        i += 1
+    }
+}

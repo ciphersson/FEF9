@@ -1,0 +1,928 @@
+module app::weather_66434
+
+use std::http
+
+// ============================================================================
+// Native Windows 11-Style Weather GUI App - Hiawatha, KS (ZIP 66434)
+// Written 100% in FEF9 and compiled natively to a standalone Windows EXE
+// Zero console window · Double-buffered GDI · Live HTTPS Open-Meteo API
+// ============================================================================
+
+// Win32 Structs (exact x64 ABI layouts)
+struct WNDCLASSEXA {
+    cbSize: u32,
+    style: u32,
+    lpfnWndProc: ptr,
+    cbClsExtra: i32,
+    cbWndExtra: i32,
+    hInstance: ptr,
+    hIcon: ptr,
+    hCursor: ptr,
+    hbrBackground: ptr,
+    lpszMenuName: ptr,
+    lpszClassName: ptr,
+    hIconSm: ptr
+}
+
+struct MSG {
+    hwnd: ptr,
+    message: u32,
+    pad: u32,
+    wParam: u64,
+    lParam: i64,
+    time: u32,
+    pt_x: i32,
+    pt_y: i32,
+    lPrivate: u32
+}
+
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32
+}
+
+struct PAINTSTRUCT {
+    hdc: ptr,
+    fErase: i32,
+    rc_left: i32,
+    rc_top: i32,
+    rc_right: i32,
+    rc_bottom: i32,
+    fRestore: i32,
+    fIncUpdate: i32,
+    rgbReserved: u8[32],
+    pad_end: u32
+}
+
+// Win32 Windowing & DWM Externs
+extern "C" fn GetModuleHandleA(name: ptr) -> ptr
+extern "C" fn SetProcessDPIAware() -> i32
+extern "C" fn LoadCursorA(inst: ptr, name: ptr) -> ptr
+extern "C" fn RegisterClassExA(wc: ptr) -> u16
+extern "C" fn CreateWindowExA(
+    ex_style: u32,
+    class_name: ptr,
+    window_name: ptr,
+    style: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    parent: ptr,
+    menu: ptr,
+    inst: ptr,
+    param: ptr
+) -> ptr
+extern "C" fn ShowWindow(hwnd: ptr, cmd: i32) -> i32
+extern "C" fn UpdateWindow(hwnd: ptr) -> i32
+extern "C" fn GetMessageA(msg: ptr, hwnd: ptr, min_f: u32, max_f: u32) -> i32
+extern "C" fn TranslateMessage(msg: ptr) -> i32
+extern "C" fn DispatchMessageA(msg: ptr) -> i64
+extern "C" fn DefWindowProcA(hwnd: ptr, msg: u32, wparam: u64, lparam: i64) -> i64
+extern "C" fn PostQuitMessage(code: i32)
+extern "C" fn BeginPaint(hwnd: ptr, ps: ptr) -> ptr
+extern "C" fn EndPaint(hwnd: ptr, ps: ptr) -> i32
+extern "C" fn InvalidateRect(hwnd: ptr, rect: ptr, erase: i32) -> i32
+extern "C" fn GetClientRect(hwnd: ptr, rect: ptr) -> i32
+extern "C" fn SetTimer(hwnd: ptr, id: u64, elapse: u32, cb: ptr) -> u64
+extern "C" fn KillTimer(hwnd: ptr, id: u64) -> i32
+extern "C" fn DwmSetWindowAttribute(hwnd: ptr, attr: u32, val: ptr, size: u32) -> i32
+
+// Win32 GDI Double-Buffered Rendering Externs
+extern "C" fn CreateCompatibleDC(hdc: ptr) -> ptr
+extern "C" fn CreateCompatibleBitmap(hdc: ptr, w: i32, h: i32) -> ptr
+extern "C" fn BitBlt(dst: ptr, x: i32, y: i32, w: i32, h: i32, src: ptr, sx: i32, sy: i32, rop: u32) -> i32
+extern "C" fn DeleteDC(hdc: ptr) -> i32
+extern "C" fn CreateSolidBrush(color: u32) -> ptr
+extern "C" fn CreatePen(style: i32, width: i32, color: u32) -> ptr
+extern "C" fn CreateFontA(
+    h: i32, w: i32, esc: i32, ori: i32, weight: i32,
+    italic: u32, underline: u32, strikeout: u32, charset: u32,
+    out_prec: u32, clip_prec: u32, quality: u32, pitch: u32, face: ptr
+) -> ptr
+extern "C" fn SelectObject(hdc: ptr, obj: ptr) -> ptr
+extern "C" fn DeleteObject(obj: ptr) -> i32
+extern "C" fn FillRect(hdc: ptr, rect: ptr, brush: ptr) -> i32
+extern "C" fn RoundRect(hdc: ptr, l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) -> i32
+extern "C" fn Ellipse(hdc: ptr, l: i32, t: i32, r: i32, b: i32) -> i32
+extern "C" fn SetBkMode(hdc: ptr, mode: i32) -> i32
+extern "C" fn SetTextColor(hdc: ptr, color: u32) -> u32
+extern "C" fn DrawTextA(hdc: ptr, text: ptr, len: i32, rect: ptr, fmt: u32) -> i32
+
+// Native TLS HTTPS is provided by pure-FEF9 std::http (zero wininet.dll FFI)
+
+// Constants
+const WIN_WIDTH: i32 = 520
+const WIN_HEIGHT: i32 = 640
+
+const WS_OVERLAPPED: u32 = 0x00000000
+const WS_CAPTION: u32 = 0x00C00000
+const WS_SYSMENU: u32 = 0x00080000
+const WS_MINIMIZEBOX: u32 = 0x00020000
+const WS_VISIBLE: u32 = 0x10000000
+const CW_USEDEFAULT: i32 = -2147483648
+
+const WM_DESTROY: u32 = 2
+const WM_PAINT: u32 = 15
+const WM_ERASEBKGND: u32 = 20
+const WM_TIMER: u32 = 275
+const WM_LBUTTONDOWN: u32 = 513
+
+const SRCCOPY: u32 = 0x00CC0020
+const TRANSPARENT: i32 = 1
+const PS_SOLID: i32 = 0
+const PS_NULL: i32 = 5
+
+const DT_LEFT: u32 = 0x00
+const DT_CENTER: u32 = 0x01
+const DT_RIGHT: u32 = 0x02
+const DT_VCENTER: u32 = 0x04
+const DT_SINGLELINE: u32 = 0x20
+const DT_END_ELLIPSIS: u32 = 0x8000
+
+const TIMER_REFRESH_ID: u64 = 1
+const REFRESH_INTERVAL_MS: u32 = 300000
+
+// Global Weather State & Buffers
+static mut HTTP_BUF: u8[16384]
+static mut TMP_STR: u8[128]
+static mut TMP_STR2: u8[128]
+static mut TMP_STR3: u8[128]
+
+static mut IS_DARK: i32 = 0
+static mut IS_LIVE: i32 = 0
+static mut REFRESH_COUNT: i32 = 0
+
+static mut CUR_TEMP: i64 = 48
+static mut CUR_FEELS: i64 = 44
+static mut CUR_HUMIDITY: i64 = 58
+static mut CUR_WIND: i64 = 9
+static mut CUR_CODE: i64 = 2
+
+static mut DAY0_HI: i64 = 54
+static mut DAY0_LO: i64 = 34
+static mut DAY0_CODE: i64 = 2
+static mut DAY1_HI: i64 = 58
+static mut DAY1_LO: i64 = 37
+static mut DAY1_CODE: i64 = 1
+static mut DAY2_HI: i64 = 49
+static mut DAY2_LO: i64 = 31
+static mut DAY2_CODE: i64 = 61
+
+// Win32 COLORREF is 0x00BBGGRR
+pub pure fn rgb(r: u32, g: u32, b: u32) -> u32
+    effects [no_alloc]
+{
+    return (r & 255) | ((g & 255) << 8) | ((b & 255) << 16)
+}
+
+// ============================================================================
+// Pure-FEF9 String & Number Formatting Helpers
+// ============================================================================
+
+pub fn buf_clear(buf: ptr, len: i64)
+    effects [mut_global]
+{
+    unsafe {
+        for i in 0..len {
+            ptr_write_u8(buf, i, 0)
+        }
+    }
+}
+
+pub fn buf_append_str(buf: ptr, pos: i64, s: ptr, max_len: i64) -> i64
+    effects [mut_global]
+{
+    let mut p = pos
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            if p >= max_len - 1 {
+                break
+            }
+            let b = ptr_read_u8(s, i)
+            if b == 0 {
+                break
+            }
+            ptr_write_u8(buf, p, b)
+            p += 1
+            i += 1
+        }
+        ptr_write_u8(buf, p, 0)
+    }
+    return p
+}
+
+pub fn buf_append_int(buf: ptr, pos: i64, val: i64, max_len: i64) -> i64
+    effects [mut_global]
+{
+    let mut p = pos
+    let mut v = val
+    unsafe {
+        if v < 0 {
+            if p < max_len - 1 {
+                ptr_write_u8(buf, p, '-' as u8)
+                p += 1
+            }
+            v = 0 - v
+        }
+        if v == 0 {
+            if p < max_len - 1 {
+                ptr_write_u8(buf, p, '0' as u8)
+                p += 1
+            }
+            ptr_write_u8(buf, p, 0)
+            return p
+        }
+        let mut digits: u8[24] = [0; 24]
+        let mut n: i64 = 0
+        while v > 0 && n < 24 {
+            let d = v % 10
+            digits[n] = (('0' as i64) + d) as u8
+            v = v / 10
+            n += 1
+        }
+        let mut k = n - 1
+        while k >= 0 {
+            if p < max_len - 1 {
+                ptr_write_u8(buf, p, digits[k])
+                p += 1
+            }
+            k -= 1
+        }
+        ptr_write_u8(buf, p, 0)
+    }
+    return p
+}
+
+pub fn buf_append_char(buf: ptr, pos: i64, ch: u8, max_len: i64) -> i64
+    effects [mut_global]
+{
+    if pos < max_len - 1 {
+        unsafe {
+            ptr_write_u8(buf, pos, ch)
+            ptr_write_u8(buf, pos + 1, 0)
+        }
+        return pos + 1
+    }
+    return pos
+}
+
+// ============================================================================
+// Pure-FEF9 JSON Parser (for Open-Meteo API response)
+// ============================================================================
+
+pub fn find_substr(hay: ptr, hay_len: i64, start: i64, needle: ptr) -> i64
+    effects [no_alloc]
+{
+    unsafe {
+        let mut nlen: i64 = 0
+        while ptr_read_u8(needle, nlen) != 0 {
+            nlen += 1
+        }
+        if nlen == 0 || nlen > hay_len {
+            return 0 - 1
+        }
+        let mut i = start
+        while i + nlen <= hay_len {
+            let mut ok: i32 = 1
+            let mut j: i64 = 0
+            while j < nlen {
+                if ptr_read_u8(hay, i + j) != ptr_read_u8(needle, j) {
+                    ok = 0
+                    break
+                }
+                j += 1
+            }
+            if ok == 1 {
+                return i + nlen
+            }
+            i += 1
+        }
+    }
+    return 0 - 1
+}
+
+// Parses a signed integer (rounding nearest from decimal fraction) at index `pos`
+pub fn parse_json_number_rounded(buf: ptr, len: i64, start: i64) -> i64
+    effects [no_alloc]
+{
+    let mut i = start
+    let mut neg: i64 = 0
+    let mut val: i64 = 0
+    unsafe {
+        while i < len {
+            let c = ptr_read_u8(buf, i)
+            if c == ' ' as u8 || c == ':' as u8 || c == '\t' as u8 || c == '[' as u8 {
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i < len && ptr_read_u8(buf, i) == '-' as u8 {
+            neg = 1
+            i += 1
+        }
+        while i < len {
+            let c = ptr_read_u8(buf, i)
+            if c >= '0' as u8 && c <= '9' as u8 {
+                val = val * 10 + ((c - ('0' as u8)) as i64)
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i + 1 < len && ptr_read_u8(buf, i) == '.' as u8 {
+            let d = ptr_read_u8(buf, i + 1)
+            if d >= '5' as u8 && d <= '9' as u8 {
+                val += 1
+            }
+        }
+    }
+    if neg == 1 {
+        return 0 - val
+    }
+    return val
+}
+
+pub fn json_get_int_after(buf: ptr, len: i64, section_start: i64, key: ptr, fallback: i64) -> i64
+    effects [no_alloc]
+{
+    let pos = find_substr(buf, len, section_start, key)
+    if pos < 0 {
+        return fallback
+    }
+    return parse_json_number_rounded(buf, len, pos)
+}
+
+// Parses the Nth (0-indexed) number inside a JSON numeric array like [54.2,58.1,49.0]
+pub fn json_get_array_int(buf: ptr, len: i64, section_start: i64, key: ptr, idx: i64, fallback: i64) -> i64
+    effects [no_alloc]
+{
+    let pos = find_substr(buf, len, section_start, key)
+    if pos < 0 {
+        return fallback
+    }
+    unsafe {
+        let mut i = pos
+        while i < len && ptr_read_u8(buf, i) != '[' as u8 {
+            i += 1
+        }
+        if i >= len {
+            return fallback
+        }
+        i += 1
+        let mut cur_idx: i64 = 0
+        while i < len && ptr_read_u8(buf, i) != ']' as u8 {
+            if cur_idx == idx {
+                return parse_json_number_rounded(buf, len, i)
+            }
+            while i < len && ptr_read_u8(buf, i) != ',' as u8 && ptr_read_u8(buf, i) != ']' as u8 {
+                i += 1
+            }
+            if i < len && ptr_read_u8(buf, i) == ',' as u8 {
+                i += 1
+            }
+            cur_idx += 1
+        }
+    }
+    return fallback
+}
+
+pub pure fn wmo_label(code: i64) -> ptr
+    effects [no_alloc]
+{
+    if code == 0 { return "Clear Sky" }
+    if code == 1 { return "Mainly Clear" }
+    if code == 2 { return "Partly Cloudy" }
+    if code == 3 { return "Overcast" }
+    if code == 45 || code == 48 { return "Foggy" }
+    if code >= 51 && code <= 57 { return "Drizzle" }
+    if code >= 61 && code <= 67 { return "Rain" }
+    if code >= 71 && code <= 77 { return "Snow" }
+    if code >= 80 && code <= 82 { return "Rain Showers" }
+    if code >= 85 && code <= 86 { return "Snow Showers" }
+    if code >= 95 { return "Thunderstorm" }
+    return "Fair"
+}
+
+pub fn fetch_live_weather() -> i32
+    effects [alloc, net, mut_global]
+{
+    let host = "api.open-meteo.com"
+    let path = "/v1/forecast?latitude=39.8525&longitude=-95.5361&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FChicago"
+
+    let mut total: i64 = 0
+    let resp_res = https_get(host, path)
+    match resp_res {
+        Ok(resp) => {
+            if resp.status == 200 && resp.body.len >= 32 {
+                let mut n = resp.body.len
+                if n > 16380 { n = 16380 }
+                unsafe {
+                    memcpy_bytes(HTTP_BUF, resp.body.data, n)
+                    ptr_write_u8(HTTP_BUF, n, 0)
+                }
+                total = n
+            }
+        }
+        Err(_) => {
+            IS_LIVE = 0
+            return 0
+        }
+    }
+
+    if total < 32 {
+        IS_LIVE = 0
+        return 0
+    }
+
+    // Search AFTER "current":{ so we skip "current_units"
+    let cur_sec = find_substr(HTTP_BUF, total, 0, "\"current\":{")
+    if cur_sec < 0 {
+        IS_LIVE = 0
+        return 0
+    }
+
+    CUR_TEMP = json_get_int_after(HTTP_BUF, total, cur_sec, "\"temperature_2m\":", CUR_TEMP)
+    CUR_HUMIDITY = json_get_int_after(HTTP_BUF, total, cur_sec, "\"relative_humidity_2m\":", CUR_HUMIDITY)
+    CUR_FEELS = json_get_int_after(HTTP_BUF, total, cur_sec, "\"apparent_temperature\":", CUR_FEELS)
+    CUR_WIND = json_get_int_after(HTTP_BUF, total, cur_sec, "\"wind_speed_10m\":", CUR_WIND)
+    CUR_CODE = json_get_int_after(HTTP_BUF, total, cur_sec, "\"weather_code\":", CUR_CODE)
+
+    // Search AFTER "daily":{ so we skip "daily_units"
+    let day_sec = find_substr(HTTP_BUF, total, 0, "\"daily\":{")
+    if day_sec >= 0 {
+        DAY0_HI = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_max\":", 0, DAY0_HI)
+        DAY1_HI = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_max\":", 1, DAY1_HI)
+        DAY2_HI = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_max\":", 2, DAY2_HI)
+        DAY0_LO = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_min\":", 0, DAY0_LO)
+        DAY1_LO = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_min\":", 1, DAY1_LO)
+        DAY2_LO = json_get_array_int(HTTP_BUF, total, day_sec, "\"temperature_2m_min\":", 2, DAY2_LO)
+        DAY0_CODE = json_get_array_int(HTTP_BUF, total, day_sec, "\"weather_code\":", 0, DAY0_CODE)
+        DAY1_CODE = json_get_array_int(HTTP_BUF, total, day_sec, "\"weather_code\":", 1, DAY1_CODE)
+        DAY2_CODE = json_get_array_int(HTTP_BUF, total, day_sec, "\"weather_code\":", 2, DAY2_CODE)
+    }
+
+    IS_LIVE = 1
+    REFRESH_COUNT += 1
+    return 1
+}
+
+// ============================================================================
+// GDI Drawing Helpers
+// ============================================================================
+
+pub fn draw_card(hdc: ptr, l: i32, t: i32, r: i32, b: i32, rad: i32, fill: u32, border: u32)
+    effects [ui, ffi]
+{
+    unsafe {
+        let br = CreateSolidBrush(fill)
+        let pen = CreatePen(PS_SOLID, 1, border)
+        let old_br = SelectObject(hdc, br)
+        let old_pen = SelectObject(hdc, pen)
+        RoundRect(hdc, l, t, r, b, rad, rad)
+        SelectObject(hdc, old_br)
+        SelectObject(hdc, old_pen)
+        DeleteObject(br)
+        DeleteObject(pen)
+    }
+}
+
+pub fn draw_text_box(hdc: ptr, text: ptr, l: i32, t: i32, r: i32, b: i32, color: u32, font: ptr, flags: u32)
+    effects [ui, ffi]
+{
+    unsafe {
+        let old_f = SelectObject(hdc, font)
+        SetTextColor(hdc, color)
+        let mut rc = RECT { left: l, top: t, right: r, bottom: b }
+        DrawTextA(hdc, text, 0 - 1, &mut rc, flags)
+        SelectObject(hdc, old_f)
+    }
+}
+
+pub fn draw_weather_icon(hdc: ptr, cx: i32, cy: i32, code: i64, card_bg: u32)
+    effects [ui, ffi]
+{
+    unsafe {
+        let null_pen = CreatePen(PS_NULL, 0, 0)
+        let old_pen = SelectObject(hdc, null_pen)
+
+        if code <= 2 {
+            let sun_br = CreateSolidBrush(rgb(255, 196, 46))
+            let old_br = SelectObject(hdc, sun_br)
+            let mut sx = cx - 12
+            let mut sy = cy - 12
+            if code == 0 {
+                sx = cx
+                sy = cy
+            }
+            Ellipse(hdc, sx - 24, sy - 24, sx + 24, sy + 24)
+            SelectObject(hdc, old_br)
+            DeleteObject(sun_br)
+        }
+
+        if code >= 2 {
+            let mut ccol = rgb(226, 232, 240)
+            if code >= 61 {
+                ccol = rgb(148, 163, 184)
+            }
+            let cl_br = CreateSolidBrush(ccol)
+            let old_br = SelectObject(hdc, cl_br)
+            Ellipse(hdc, cx - 28, cy - 2, cx + 6, cy + 28)
+            Ellipse(hdc, cx - 12, cy - 16, cx + 24, cy + 22)
+            Ellipse(hdc, cx + 2, cy - 2, cx + 34, cy + 28)
+            RoundRect(hdc, cx - 22, cy + 8, cx + 28, cy + 28, 16, 16)
+            SelectObject(hdc, old_br)
+            DeleteObject(cl_br)
+        }
+
+        if code >= 51 && code <= 67 || code >= 80 {
+            let r_br = CreateSolidBrush(rgb(56, 189, 248))
+            let old_br = SelectObject(hdc, r_br)
+            Ellipse(hdc, cx - 16, cy + 32, cx - 10, cy + 42)
+            Ellipse(hdc, cx, cy + 35, cx + 6, cy + 45)
+            Ellipse(hdc, cx + 16, cy + 32, cx + 22, cy + 42)
+            SelectObject(hdc, old_br)
+            DeleteObject(r_br)
+        }
+        if code >= 71 && code <= 77 || code == 85 || code == 86 {
+            let s_br = CreateSolidBrush(rgb(241, 245, 249))
+            let old_br = SelectObject(hdc, s_br)
+            Ellipse(hdc, cx - 14, cy + 33, cx - 6, cy + 41)
+            Ellipse(hdc, cx + 2, cy + 36, cx + 10, cy + 44)
+            Ellipse(hdc, cx + 18, cy + 33, cx + 26, cy + 41)
+            SelectObject(hdc, old_br)
+            DeleteObject(s_br)
+        }
+
+        SelectObject(hdc, old_pen)
+        DeleteObject(null_pen)
+    }
+    let _unused = card_bg
+}
+
+pub fn render_ui(hwnd: ptr, hdc_win: ptr)
+    effects [ui, mut_global, ffi]
+{
+    unsafe {
+    let mut client = RECT { left: 0, top: 0, right: WIN_WIDTH, bottom: WIN_HEIGHT }
+    GetClientRect(hwnd, &mut client)
+    let cw = client.right
+    let ch = client.bottom
+
+    // Double buffer to prevent flicker
+    let hdc = CreateCompatibleDC(hdc_win)
+    let bmp = CreateCompatibleBitmap(hdc_win, cw, ch)
+    let old_bmp = SelectObject(hdc, bmp)
+    SetBkMode(hdc, TRANSPARENT)
+
+    // Theme Palette (Windows 11 Light Mica / Dark Mica)
+    let mut bg = rgb(243, 246, 251)
+    let mut card = rgb(255, 255, 255)
+    let mut card2 = rgb(248, 250, 253)
+    let mut border = rgb(219, 226, 236)
+    let mut text_hi = rgb(23, 30, 42)
+    let mut text_lo = rgb(95, 108, 128)
+    let mut accent = rgb(0, 103, 192)
+    let mut pill_bg = rgb(225, 239, 255)
+    if IS_DARK == 1 {
+        bg = rgb(18, 22, 30)
+        card = rgb(28, 34, 46)
+        card2 = rgb(35, 43, 58)
+        border = rgb(52, 62, 82)
+        text_hi = rgb(241, 245, 249)
+        text_lo = rgb(148, 163, 184)
+        accent = rgb(76, 166, 255)
+        pill_bg = rgb(26, 56, 88)
+    }
+    let mut ok_col = rgb(217, 119, 6)
+    if IS_LIVE == 1 {
+        ok_col = rgb(22, 163, 74)
+    }
+
+    // Background fill
+    let bg_br = CreateSolidBrush(bg)
+    FillRect(hdc, &mut client, bg_br)
+    DeleteObject(bg_br)
+
+    // Typography (Segoe UI)
+    let f_title = CreateFontA(0 - 26, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    let f_hero  = CreateFontA(0 - 72, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    let f_sub   = CreateFontA(0 - 19, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    let f_body  = CreateFontA(0 - 14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    let f_bold  = CreateFontA(0 - 14, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+    let f_small = CreateFontA(0 - 12, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI")
+
+    // ------------------------------------------------------------------------
+    // Header Section
+    // ------------------------------------------------------------------------
+    draw_text_box(hdc, "Hiawatha, KS", 26, 20, 290, 56, text_hi, f_title, DT_LEFT | DT_VCENTER | DT_SINGLELINE)
+
+    // ZIP 66434 Pill Badge
+    draw_card(hdc, 26, 60, 126, 86, 12, pill_bg, pill_bg)
+    draw_text_box(hdc, "ZIP 66434", 26, 60, 126, 86, accent, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // FEF9 Native Badge
+    draw_card(hdc, 134, 60, 232, 86, 12, card, border)
+    draw_text_box(hdc, "FEF9 Native", 134, 60, 232, 86, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // Theme Toggle Button (top right: x=374..478, y=26..64)
+    draw_card(hdc, cw - 122, 28, cw - 26, 64, 14, card, border)
+    let mut theme_lbl = "Dark Mode"
+    if IS_DARK == 1 {
+        theme_lbl = "Light Mode"
+    }
+    draw_text_box(hdc, theme_lbl, cw - 122, 28, cw - 26, 64, text_hi, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // ------------------------------------------------------------------------
+    // Hero Weather Card
+    // ------------------------------------------------------------------------
+    draw_card(hdc, 24, 106, cw - 24, 290, 20, card, border)
+
+    // Weather Icon (left side)
+    draw_weather_icon(hdc, 108, 190, CUR_CODE, card)
+
+    // Main Temperature
+    let mut p = buf_append_int(TMP_STR, 0, CUR_TEMP, 128)
+    p = buf_append_str(TMP_STR, p, " F", 128)
+    draw_text_box(hdc, TMP_STR, 180, 132, cw - 42, 224, text_hi, f_hero, DT_RIGHT | DT_VCENTER | DT_SINGLELINE)
+
+    // Condition Text
+    let cond_str = wmo_label(CUR_CODE)
+    draw_text_box(hdc, cond_str, 180, 218, cw - 44, 248, accent, f_sub, DT_RIGHT | DT_VCENTER | DT_SINGLELINE)
+
+    // Feels Like Subtitle
+    p = buf_append_str(TMP_STR2, 0, "Feels like ", 128)
+    p = buf_append_int(TMP_STR2, p, CUR_FEELS, 128)
+    p = buf_append_str(TMP_STR2, p, " F  |  America/Chicago", 128)
+    draw_text_box(hdc, TMP_STR2, 42, 252, cw - 44, 276, text_lo, f_body, DT_RIGHT | DT_VCENTER | DT_SINGLELINE)
+
+    // ------------------------------------------------------------------------
+    // 3-Column Metrics Strip
+    // ------------------------------------------------------------------------
+    let gap: i32 = 12
+    let card_w = (cw - 48 - gap * 2) / 3
+    let my1: i32 = 306
+    let my2: i32 = 382
+
+    // Metric 1: Humidity
+    draw_card(hdc, 24, my1, 24 + card_w, my2, 16, card, border)
+    draw_text_box(hdc, "HUMIDITY", 24, my1 + 10, 24 + card_w, my1 + 32, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    p = buf_append_int(TMP_STR, 0, CUR_HUMIDITY, 128)
+    p = buf_append_str(TMP_STR, p, "%", 128)
+    draw_text_box(hdc, TMP_STR, 24, my1 + 34, 24 + card_w, my2 - 10, text_hi, f_sub, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // Metric 2: Wind
+    let m2x = 24 + card_w + gap
+    draw_card(hdc, m2x, my1, m2x + card_w, my2, 16, card, border)
+    draw_text_box(hdc, "WIND SPEED", m2x, my1 + 10, m2x + card_w, my1 + 32, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    p = buf_append_int(TMP_STR, 0, CUR_WIND, 128)
+    p = buf_append_str(TMP_STR, p, " mph", 128)
+    draw_text_box(hdc, TMP_STR, m2x, my1 + 34, m2x + card_w, my2 - 10, text_hi, f_sub, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // Metric 3: Coordinates
+    let m3x = m2x + card_w + gap
+    draw_card(hdc, m3x, my1, m3x + card_w, my2, 16, card, border)
+    draw_text_box(hdc, "LOCATION", m3x, my1 + 10, m3x + card_w, my1 + 32, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    draw_text_box(hdc, "39.85N 95.54W", m3x, my1 + 34, m3x + card_w, my2 - 10, text_hi, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // ------------------------------------------------------------------------
+    // 3-Day Forecast Card
+    // ------------------------------------------------------------------------
+    draw_card(hdc, 24, 398, cw - 24, 532, 18, card, border)
+    draw_text_box(hdc, "3-DAY FORECAST", 42, 408, 220, 428, text_lo, f_small, DT_LEFT | DT_VCENTER | DT_SINGLELINE)
+
+    let fw = (cw - 84 - 16) / 3
+    let fy1: i32 = 434
+    let fy2: i32 = 516
+
+    // Day 0: Today
+    draw_card(hdc, 38, fy1, 38 + fw, fy2, 12, card2, border)
+    draw_text_box(hdc, "Today", 38, fy1 + 8, 38 + fw, fy1 + 28, text_hi, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    p = buf_append_int(TMP_STR, 0, DAY0_HI, 128)
+    p = buf_append_str(TMP_STR, p, " / ", 128)
+    p = buf_append_int(TMP_STR, p, DAY0_LO, 128)
+    p = buf_append_str(TMP_STR, p, " F", 128)
+    draw_text_box(hdc, TMP_STR, 38, fy1 + 30, 38 + fw, fy1 + 54, accent, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    draw_text_box(hdc, wmo_label(DAY0_CODE), 38, fy1 + 54, 38 + fw, fy2 - 6, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+
+    // Day 1: Tomorrow
+    let f2x = 38 + fw + 8
+    draw_card(hdc, f2x, fy1, f2x + fw, fy2, 12, card2, border)
+    draw_text_box(hdc, "Tomorrow", f2x, fy1 + 8, f2x + fw, fy1 + 28, text_hi, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    p = buf_append_int(TMP_STR, 0, DAY1_HI, 128)
+    p = buf_append_str(TMP_STR, p, " / ", 128)
+    p = buf_append_int(TMP_STR, p, DAY1_LO, 128)
+    p = buf_append_str(TMP_STR, p, " F", 128)
+    draw_text_box(hdc, TMP_STR, f2x, fy1 + 30, f2x + fw, fy1 + 54, accent, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    draw_text_box(hdc, wmo_label(DAY1_CODE), f2x, fy1 + 54, f2x + fw, fy2 - 6, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+
+    // Day 2: Day 3
+    let f3x = f2x + fw + 8
+    draw_card(hdc, f3x, fy1, f3x + fw, fy2, 12, card2, border)
+    draw_text_box(hdc, "Day 3", f3x, fy1 + 8, f3x + fw, fy1 + 28, text_hi, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    p = buf_append_int(TMP_STR, 0, DAY2_HI, 128)
+    p = buf_append_str(TMP_STR, p, " / ", 128)
+    p = buf_append_int(TMP_STR, p, DAY2_LO, 128)
+    p = buf_append_str(TMP_STR, p, " F", 128)
+    draw_text_box(hdc, TMP_STR, f3x, fy1 + 30, f3x + fw, fy1 + 54, accent, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+    draw_text_box(hdc, wmo_label(DAY2_CODE), f3x, fy1 + 54, f3x + fw, fy2 - 6, text_lo, f_small, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+
+    // ------------------------------------------------------------------------
+    // Bottom Action Bar: Refresh Button + Live Status
+    // ------------------------------------------------------------------------
+    draw_card(hdc, 24, 548, 224, 588, 16, accent, accent)
+    draw_text_box(hdc, "Refresh Live Weather", 24, 548, 224, 588, rgb(255, 255, 255), f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE)
+
+    // Status Dot
+    let dot_br = CreateSolidBrush(ok_col)
+    let np = CreatePen(PS_NULL, 0, 0)
+    let old_b2 = SelectObject(hdc, dot_br)
+    let old_p2 = SelectObject(hdc, np)
+    Ellipse(hdc, 244, 563, 254, 573)
+    SelectObject(hdc, old_b2)
+    SelectObject(hdc, old_p2)
+    DeleteObject(dot_br)
+    DeleteObject(np)
+
+    if IS_LIVE == 1 {
+        p = buf_append_str(TMP_STR3, 0, "Live Open-Meteo  (#", 128)
+        p = buf_append_int(TMP_STR3, p, REFRESH_COUNT as i64, 128)
+        p = buf_append_str(TMP_STR3, p, ")", 128)
+        draw_text_box(hdc, TMP_STR3, 260, 548, cw - 24, 588, text_lo, f_body, DT_LEFT | DT_VCENTER | DT_SINGLELINE)
+    } else {
+        draw_text_box(hdc, "Offline fallback data", 260, 548, cw - 24, 588, ok_col, f_body, DT_LEFT | DT_VCENTER | DT_SINGLELINE)
+    }
+
+    // Blit offscreen buffer to window
+    BitBlt(hdc_win, 0, 0, cw, ch, hdc, 0, 0, SRCCOPY)
+
+    DeleteObject(f_title)
+    DeleteObject(f_hero)
+    DeleteObject(f_sub)
+    DeleteObject(f_body)
+    DeleteObject(f_bold)
+    DeleteObject(f_small)
+    SelectObject(hdc, old_bmp)
+    DeleteObject(bmp)
+    DeleteDC(hdc)
+    }
+}
+
+pub fn update_dwm_dark_mode(hwnd: ptr)
+    effects [ui, mut_global, ffi]
+{
+    unsafe {
+        let mut dm: i32 = IS_DARK
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        DwmSetWindowAttribute(hwnd, 20, &mut dm, 4)
+    }
+}
+
+pub fn wnd_proc(hwnd: ptr, msg: u32, wparam: u64, lparam: i64) -> i64
+    effects [ui, net, mut_global, ffi]
+{
+    if msg == WM_ERASEBKGND {
+        return 1
+    }
+    if msg == WM_PAINT {
+        let mut ps = PAINTSTRUCT {
+            hdc: u64_to_ptr(0),
+            fErase: 0,
+            rc_left: 0,
+            rc_top: 0,
+            rc_right: 0,
+            rc_bottom: 0,
+            fRestore: 0,
+            fIncUpdate: 0,
+            rgbReserved: [0; 32],
+            pad_end: 0
+        }
+        unsafe {
+            let hdc = BeginPaint(hwnd, &mut ps)
+            render_ui(hwnd, hdc)
+            EndPaint(hwnd, &mut ps)
+        }
+        return 0
+    }
+    if msg == WM_LBUTTONDOWN {
+        let x = (lparam & 0xFFFF) as i32
+        let y = ((lparam >> 16) & 0xFFFF) as i32
+        let mut client = RECT { left: 0, top: 0, right: WIN_WIDTH, bottom: WIN_HEIGHT }
+        unsafe {
+            GetClientRect(hwnd, &mut client)
+        }
+
+        if x >= 24 && x <= 224 && y >= 548 && y <= 588 {
+            fetch_live_weather()
+            unsafe { InvalidateRect(hwnd, u64_to_ptr(0), 0) }
+            return 0
+        }
+        if x >= client.right - 122 && x <= client.right - 26 && y >= 28 && y <= 64 {
+            if IS_DARK == 1 { IS_DARK = 0 } else { IS_DARK = 1 }
+            update_dwm_dark_mode(hwnd)
+            unsafe { InvalidateRect(hwnd, u64_to_ptr(0), 0) }
+            return 0
+        }
+        return 0
+    }
+    if msg == WM_TIMER {
+        fetch_live_weather()
+        unsafe { InvalidateRect(hwnd, u64_to_ptr(0), 0) }
+        return 0
+    }
+    if msg == WM_DESTROY {
+        unsafe {
+            KillTimer(hwnd, TIMER_REFRESH_ID)
+            PostQuitMessage(0)
+        }
+        return 0
+    }
+    unsafe {
+        return DefWindowProcA(hwnd, msg, wparam, lparam)
+    }
+}
+
+pub fn main() -> i32
+    effects [ui, net, mut_global, ffi]
+{
+    unsafe {
+        SetProcessDPIAware()
+    }
+    fetch_live_weather()
+
+    unsafe {
+        let hinst = GetModuleHandleA(u64_to_ptr(0))
+        let class_name = "FEF9Weather66434"
+        let cursor = LoadCursorA(u64_to_ptr(0), u64_to_ptr(32512))
+
+        let mut wc = WNDCLASSEXA {
+            cbSize: 80,
+            style: 3,
+            lpfnWndProc: wnd_proc,
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: u64_to_ptr(0),
+            hCursor: cursor,
+            hbrBackground: u64_to_ptr(0),
+            lpszMenuName: u64_to_ptr(0),
+            lpszClassName: class_name,
+            hIconSm: u64_to_ptr(0)
+        }
+
+        let atom = RegisterClassExA(&mut wc)
+        if atom == 0 {
+            return 1
+        }
+
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE
+        let hwnd = CreateWindowExA(
+            0,
+            class_name,
+            "FEF9 Weather - Hiawatha, KS (ZIP 66434)",
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            WIN_WIDTH,
+            WIN_HEIGHT,
+            u64_to_ptr(0),
+            u64_to_ptr(0),
+            hinst,
+            u64_to_ptr(0)
+        )
+        if ptr_to_u64(hwnd) == 0 {
+            return 2
+        }
+
+        update_dwm_dark_mode(hwnd)
+        SetTimer(hwnd, TIMER_REFRESH_ID, REFRESH_INTERVAL_MS, u64_to_ptr(0))
+        ShowWindow(hwnd, 5)
+        UpdateWindow(hwnd)
+
+        let mut msg = MSG {
+            hwnd: u64_to_ptr(0),
+            message: 0,
+            pad: 0,
+            wParam: 0,
+            lParam: 0,
+            time: 0,
+            pt_x: 0,
+            pt_y: 0,
+            lPrivate: 0
+        }
+
+        loop {
+            let res = GetMessageA(&mut msg, u64_to_ptr(0), 0, 0)
+            if res <= 0 {
+                break
+            }
+            TranslateMessage(&mut msg)
+            DispatchMessageA(&mut msg)
+        }
+    }
+    return 0
+}

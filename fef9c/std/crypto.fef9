@@ -1,0 +1,563 @@
+module std::crypto
+
+// Pure-FEF9 Cryptography Suite (zero extern "C", zero OS calls, --mode=bare safe for byte APIs):
+// - SHA-256 (FIPS 180-4)
+// - HMAC-SHA256 (RFC 4231)
+// - ChaCha20 + Poly1305 AEAD (RFC 8439)
+// - Constant-time equality (ct_eq)
+
+pub fn ct_eq(a: ptr, b: ptr, len: i64) -> bool
+    effects [no_alloc]
+{
+    let mut diff: u32 = 0
+    unsafe {
+        for i in 0..len {
+            let xa = ptr_read_u8(a, i) as u32
+            let xb = ptr_read_u8(b, i) as u32
+            diff = diff | (xa ^ xb)
+        }
+    }
+    return diff == 0
+}
+
+pub fn bytes_to_hex(buf: ptr, len: i64) -> String
+    effects [alloc]
+{
+    let hex = "0123456789abcdef"
+    let mut out = String::with_capacity(len * 2)
+    unsafe {
+        for i in 0..len {
+            let b = ptr_read_u8(buf, i) as i64
+            out.push_byte(ptr_read_u8(hex, b >> 4))
+            out.push_byte(ptr_read_u8(hex, b & 15))
+        }
+    }
+    return out
+}
+
+fn rotr32(x: u32, n: u32) -> u32
+    effects [no_alloc]
+{
+    return (x >> n) | (x << (32 - n))
+}
+
+fn rotl32(x: u32, n: u32) -> u32
+    effects [no_alloc]
+{
+    return (x << n) | (x >> (32 - n))
+}
+
+fn read_be32(p: ptr, off: i64) -> u32
+    effects [no_alloc]
+{
+    unsafe {
+        let b0 = ptr_read_u8(p, off) as u32
+        let b1 = ptr_read_u8(p, off + 1) as u32
+        let b2 = ptr_read_u8(p, off + 2) as u32
+        let b3 = ptr_read_u8(p, off + 3) as u32
+        return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    }
+}
+
+fn write_be32(p: ptr, off: i64, v: u32)
+    effects [no_alloc]
+{
+    unsafe {
+        ptr_write_u8(p, off, ((v >> 24) & 255) as u8)
+        ptr_write_u8(p, off + 1, ((v >> 16) & 255) as u8)
+        ptr_write_u8(p, off + 2, ((v >> 8) & 255) as u8)
+        ptr_write_u8(p, off + 3, (v & 255) as u8)
+    }
+}
+
+fn read_le32(p: ptr, off: i64) -> u32
+    effects [no_alloc]
+{
+    unsafe {
+        let b0 = ptr_read_u8(p, off) as u32
+        let b1 = ptr_read_u8(p, off + 1) as u32
+        let b2 = ptr_read_u8(p, off + 2) as u32
+        let b3 = ptr_read_u8(p, off + 3) as u32
+        return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+    }
+}
+
+fn write_le32(p: ptr, off: i64, v: u32)
+    effects [no_alloc]
+{
+    unsafe {
+        ptr_write_u8(p, off, (v & 255) as u8)
+        ptr_write_u8(p, off + 1, ((v >> 8) & 255) as u8)
+        ptr_write_u8(p, off + 2, ((v >> 16) & 255) as u8)
+        ptr_write_u8(p, off + 3, ((v >> 24) & 255) as u8)
+    }
+}
+
+fn write_le64(p: ptr, off: i64, v: u64)
+    effects [no_alloc]
+{
+    unsafe {
+        for i in 0..8 {
+            ptr_write_u8(p, off + i, ((v >> ((i * 8) as u64)) & 255) as u8)
+        }
+    }
+}
+
+fn sha256_compress(state: *mut u32, block: ptr)
+    effects [no_alloc]
+{
+    let k: u32[64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]
+    let mut w: u32[64] = [0; 64]
+    for i in 0..16 {
+        w[i] = read_be32(block, i * 4)
+    }
+    for i in 16..64 {
+        let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
+        let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1
+    }
+    let mut a: u32 = 0
+    let mut b: u32 = 0
+    let mut c: u32 = 0
+    let mut d: u32 = 0
+    let mut e: u32 = 0
+    let mut f: u32 = 0
+    let mut g: u32 = 0
+    let mut h: u32 = 0
+    unsafe {
+        a = ptr_read_u32(state, 0)
+        b = ptr_read_u32(state, 1)
+        c = ptr_read_u32(state, 2)
+        d = ptr_read_u32(state, 3)
+        e = ptr_read_u32(state, 4)
+        f = ptr_read_u32(state, 5)
+        g = ptr_read_u32(state, 6)
+        h = ptr_read_u32(state, 7)
+    }
+    for i in 0..64 {
+        let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+        let ch = (e & f) ^ ((e ^ 0xffffffff) & g)
+        let temp1 = h + s1 + ch + k[i] + w[i]
+        let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let temp2 = s0 + maj
+        h = g
+        g = f
+        f = e
+        e = d + temp1
+        d = c
+        c = b
+        b = a
+        a = temp1 + temp2
+    }
+    unsafe {
+        ptr_write_u32(state, 0, ptr_read_u32(state, 0) + a)
+        ptr_write_u32(state, 1, ptr_read_u32(state, 1) + b)
+        ptr_write_u32(state, 2, ptr_read_u32(state, 2) + c)
+        ptr_write_u32(state, 3, ptr_read_u32(state, 3) + d)
+        ptr_write_u32(state, 4, ptr_read_u32(state, 4) + e)
+        ptr_write_u32(state, 5, ptr_read_u32(state, 5) + f)
+        ptr_write_u32(state, 6, ptr_read_u32(state, 6) + g)
+        ptr_write_u32(state, 7, ptr_read_u32(state, 7) + h)
+    }
+}
+
+pub fn sha256_bytes(data: ptr, len: i64, out32: ptr)
+    effects [no_alloc]
+{
+    let mut state: u32[8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]
+    let mut off: i64 = 0
+    unsafe {
+        let sp: *mut u32 = &mut state[0]
+        while off + 64 <= len {
+            sha256_compress(sp, ptr_add(data, off))
+            off += 64
+        }
+        let mut blk: u8[64] = [0; 64]
+        let bp: ptr = &mut blk[0]
+        let rem = len - off
+        for i in 0..rem {
+            ptr_write_u8(bp, i, ptr_read_u8(data, off + i))
+        }
+        ptr_write_u8(bp, rem, 0x80)
+        if rem >= 56 {
+            sha256_compress(sp, bp)
+            for i in 0..64 {
+                ptr_write_u8(bp, i, 0)
+            }
+        }
+        let bit_len = (len as u64) * 8
+        for i in 0..8 {
+            let sh = ((7 - i) * 8) as u64
+            ptr_write_u8(bp, 56 + i, ((bit_len >> sh) & 255) as u8)
+        }
+        sha256_compress(sp, bp)
+        for i in 0..8 {
+            write_be32(out32, i * 4, state[i])
+        }
+    }
+}
+
+pub fn sha256_hex(s: &str) -> String
+    effects [alloc]
+{
+    let mut out: u8[32] = [0; 32]
+    unsafe {
+        sha256_bytes(s.ptr, s.len, &mut out[0])
+        return bytes_to_hex(&mut out[0], 32)
+    }
+}
+
+pub fn hmac_sha256(key: ptr, key_len: i64, msg: ptr, msg_len: i64, out32: ptr)
+    effects [alloc]
+{
+    let mut kblk: u8[64] = [0; 64]
+    unsafe {
+        let kp: ptr = &mut kblk[0]
+        if key_len > 64 {
+            sha256_bytes(key, key_len, kp)
+        } else {
+            for i in 0..key_len {
+                ptr_write_u8(kp, i, ptr_read_u8(key, i))
+            }
+        }
+        let inner_buf = alloc_bytes(64 + msg_len)
+        for i in 0..64 {
+            ptr_write_u8(inner_buf, i, ptr_read_u8(kp, i) ^ 0x36)
+        }
+        if msg_len > 0 {
+            memcpy_bytes(ptr_add(inner_buf, 64), msg, msg_len)
+        }
+        let mut inner_hash: u8[32] = [0; 32]
+        sha256_bytes(inner_buf, 64 + msg_len, &mut inner_hash[0])
+        free_bytes(inner_buf)
+
+        let mut outer_buf: u8[96] = [0; 96]
+        let op: ptr = &mut outer_buf[0]
+        for i in 0..64 {
+            ptr_write_u8(op, i, ptr_read_u8(kp, i) ^ 0x5c)
+        }
+        for i in 0..32 {
+            ptr_write_u8(op, 64 + i, inner_hash[i])
+        }
+        sha256_bytes(op, 96, out32)
+    }
+}
+
+pub fn hmac_sha256_hex(key: &str, msg: &str) -> String
+    effects [alloc]
+{
+    let mut out: u8[32] = [0; 32]
+    unsafe {
+        hmac_sha256(key.ptr, key.len, msg.ptr, msg.len, &mut out[0])
+        return bytes_to_hex(&mut out[0], 32)
+    }
+}
+
+fn cc_qround(st: *mut u32, a: i64, b: i64, c: i64, d: i64)
+    effects [no_alloc]
+{
+    unsafe {
+        let mut va = ptr_read_u32(st, a)
+        let mut vb = ptr_read_u32(st, b)
+        let mut vc = ptr_read_u32(st, c)
+        let mut vd = ptr_read_u32(st, d)
+        va = va + vb
+        vd = rotl32(vd ^ va, 16)
+        vc = vc + vd
+        vb = rotl32(vb ^ vc, 12)
+        va = va + vb
+        vd = rotl32(vd ^ va, 8)
+        vc = vc + vd
+        vb = rotl32(vb ^ vc, 7)
+        ptr_write_u32(st, a, va)
+        ptr_write_u32(st, b, vb)
+        ptr_write_u32(st, c, vc)
+        ptr_write_u32(st, d, vd)
+    }
+}
+
+pub fn chacha20_block(key32: ptr, nonce12: ptr, counter: u32, out64: ptr)
+    effects [no_alloc]
+{
+    let mut init: u32[16] = [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+        0, 0, 0, 0,
+        0, 0, 0, 0,
+        0, 0, 0, 0
+    ]
+    for i in 0..8 {
+        init[4 + i] = read_le32(key32, i * 4)
+    }
+    init[12] = counter
+    init[13] = read_le32(nonce12, 0)
+    init[14] = read_le32(nonce12, 4)
+    init[15] = read_le32(nonce12, 8)
+    let mut work: u32[16] = [0; 16]
+    for i in 0..16 {
+        work[i] = init[i]
+    }
+    unsafe {
+        let wp: *mut u32 = &mut work[0]
+        for _r in 0..10 {
+            cc_qround(wp, 0, 4, 8, 12)
+            cc_qround(wp, 1, 5, 9, 13)
+            cc_qround(wp, 2, 6, 10, 14)
+            cc_qround(wp, 3, 7, 11, 15)
+            cc_qround(wp, 0, 5, 10, 15)
+            cc_qround(wp, 1, 6, 11, 12)
+            cc_qround(wp, 2, 7, 8, 13)
+            cc_qround(wp, 3, 4, 9, 14)
+        }
+    }
+    for i in 0..16 {
+        write_le32(out64, i * 4, work[i] + init[i])
+    }
+}
+
+pub fn chacha20_xor(key32: ptr, nonce12: ptr, counter: u32, inp: ptr, outp: ptr, len: i64)
+    effects [no_alloc]
+{
+    let mut ks: u8[64] = [0; 64]
+    let mut off: i64 = 0
+    let mut ctr: u32 = counter
+    unsafe {
+        let kp: ptr = &mut ks[0]
+        while off < len {
+            chacha20_block(key32, nonce12, ctr, kp)
+            let mut take = len - off
+            if take > 64 { take = 64 }
+            for i in 0..take {
+                let xb = ptr_read_u8(inp, off + i) ^ ptr_read_u8(kp, i)
+                ptr_write_u8(outp, off + i, xb)
+            }
+            off += take
+            ctr += 1
+        }
+    }
+}
+
+// RFC 8439 Poly1305 using exact 26-bit limb arithmetic (poly1305-donna).
+pub fn poly1305_mac(key32: ptr, msg: ptr, msg_len: i64, tag16: ptr)
+    effects [no_alloc]
+{
+    let r0 = (read_le32(key32, 0) & 0x3ffffff) as u64
+    let r1 = ((read_le32(key32, 3) >> 2) & 0x3ffff03) as u64
+    let r2 = ((read_le32(key32, 6) >> 4) & 0x3ffc0ff) as u64
+    let r3 = ((read_le32(key32, 9) >> 6) & 0x3f03fff) as u64
+    let r4 = ((read_le32(key32, 12) >> 8) & 0x00fffff) as u64
+
+    let s1 = r1 * 5
+    let s2 = r2 * 5
+    let s3 = r3 * 5
+    let s4 = r4 * 5
+
+    let mut h0: u64 = 0
+    let mut h1: u64 = 0
+    let mut h2: u64 = 0
+    let mut h3: u64 = 0
+    let mut h4: u64 = 0
+
+    let mut off: i64 = 0
+    let mut blk: u8[16] = [0; 16]
+    while off < msg_len {
+        let mut take = msg_len - off
+        let mut hibit: u64 = 16777216
+        let mut bp: ptr = msg
+        let mut boff: i64 = off
+        if take > 16 {
+            take = 16
+        }
+        if take < 16 {
+            hibit = 0
+            unsafe {
+                let tmp_p: ptr = &mut blk[0]
+                for i in 0..16 { ptr_write_u8(tmp_p, i, 0) }
+                for i in 0..take { ptr_write_u8(tmp_p, i, ptr_read_u8(msg, off + i)) }
+                ptr_write_u8(tmp_p, take, 1)
+                bp = tmp_p
+            }
+            boff = 0
+            take = 16
+        }
+        h0 += (read_le32(bp, boff) & 0x3ffffff) as u64
+        h1 += ((read_le32(bp, boff + 3) >> 2) & 0x3ffffff) as u64
+        h2 += ((read_le32(bp, boff + 6) >> 4) & 0x3ffffff) as u64
+        h3 += ((read_le32(bp, boff + 9) >> 6) & 0x3ffffff) as u64
+        h4 += ((read_le32(bp, boff + 12) >> 8) as u64) | hibit
+
+        let mut d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        let mut c = d0 >> 26
+        h0 = d0 & 0x3ffffff
+        d1 += c
+        c = d1 >> 26
+        h1 = d1 & 0x3ffffff
+        d2 += c
+        c = d2 >> 26
+        h2 = d2 & 0x3ffffff
+        d3 += c
+        c = d3 >> 26
+        h3 = d3 & 0x3ffffff
+        d4 += c
+        c = d4 >> 26
+        h4 = d4 & 0x3ffffff
+        h0 += c * 5
+        c = h0 >> 26
+        h0 = h0 & 0x3ffffff
+        h1 += c
+
+        off += take
+    }
+
+    // Final carry propagation + conditional subtraction of p = 2^130 - 5
+    let mut c2 = h1 >> 26
+    h1 = h1 & 0x3ffffff
+    h2 += c2
+    c2 = h2 >> 26
+    h2 = h2 & 0x3ffffff
+    h3 += c2
+    c2 = h3 >> 26
+    h3 = h3 & 0x3ffffff
+    h4 += c2
+    c2 = h4 >> 26
+    h4 = h4 & 0x3ffffff
+    h0 += c2 * 5
+    c2 = h0 >> 26
+    h0 = h0 & 0x3ffffff
+    h1 += c2
+
+    let mut g0 = h0 + 5
+    c2 = g0 >> 26
+    g0 = g0 & 0x3ffffff
+    let mut g1 = h1 + c2
+    c2 = g1 >> 26
+    g1 = g1 & 0x3ffffff
+    let mut g2 = h2 + c2
+    c2 = g2 >> 26
+    g2 = g2 & 0x3ffffff
+    let mut g3 = h3 + c2
+    c2 = g3 >> 26
+    g3 = g3 & 0x3ffffff
+    let g4 = h4 + c2 - 67108864
+
+    let mut mask: u64 = 0
+    if (g4 >> 63) == 0 { mask = 0xffffffffffffffff }
+    let inv = mask ^ 0xffffffffffffffff
+    h0 = (h0 & inv) | (g0 & mask)
+    h1 = (h1 & inv) | (g1 & mask)
+    h2 = (h2 & inv) | (g2 & mask)
+    h3 = (h3 & inv) | (g3 & mask)
+    h4 = (h4 & inv) | (g4 & mask)
+
+    let mut f0 = ((h0) | (h1 << 26)) & 0xffffffff
+    let mut f1 = ((h1 >> 6) | (h2 << 20)) & 0xffffffff
+    let mut f2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffff
+    let mut f3 = ((h3 >> 18) | (h4 << 8)) & 0xffffffff
+
+    let t0 = read_le32(key32, 16) as u64
+    let t1 = read_le32(key32, 20) as u64
+    let t2 = read_le32(key32, 24) as u64
+    let t3 = read_le32(key32, 28) as u64
+
+    f0 = f0 + t0
+    f1 = f1 + t1 + (f0 >> 32)
+    f2 = f2 + t2 + (f1 >> 32)
+    f3 = f3 + t3 + (f2 >> 32)
+
+    write_le32(tag16, 0, (f0 & 0xffffffff) as u32)
+    write_le32(tag16, 4, (f1 & 0xffffffff) as u32)
+    write_le32(tag16, 8, (f2 & 0xffffffff) as u32)
+    write_le32(tag16, 12, (f3 & 0xffffffff) as u32)
+}
+
+fn pad16_len(n: i64) -> i64
+    effects [no_alloc]
+{
+    let rem = n & 15
+    if rem == 0 { return 0 }
+    return 16 - rem
+}
+
+fn compute_aead_tag(key32: ptr, nonce12: ptr, aad: ptr, aad_len: i64, ct: ptr, ct_len: i64, tag16: ptr)
+    effects [alloc]
+{
+    let mut otk_blk: u8[64] = [0; 64]
+    unsafe {
+        chacha20_block(key32, nonce12, 0, &mut otk_blk[0])
+        let p_aad = pad16_len(aad_len)
+        let p_ct = pad16_len(ct_len)
+        let mac_len = aad_len + p_aad + ct_len + p_ct + 16
+        let mbuf = alloc_bytes(mac_len)
+        let mut pos: i64 = 0
+        if aad_len > 0 {
+            memcpy_bytes(ptr_add(mbuf, pos), aad, aad_len)
+            pos += aad_len
+        }
+        pos += p_aad
+        if ct_len > 0 {
+            memcpy_bytes(ptr_add(mbuf, pos), ct, ct_len)
+            pos += ct_len
+        }
+        pos += p_ct
+        write_le64(mbuf, pos, aad_len as u64)
+        write_le64(mbuf, pos + 8, ct_len as u64)
+        poly1305_mac(&mut otk_blk[0], mbuf, mac_len, tag16)
+        free_bytes(mbuf)
+    }
+}
+
+pub fn chacha20_poly1305_seal(
+    key32: ptr,
+    nonce12: ptr,
+    aad: ptr,
+    aad_len: i64,
+    pt: ptr,
+    pt_len: i64,
+    ct_out: ptr,
+    tag16_out: ptr
+)
+    effects [alloc]
+{
+    chacha20_xor(key32, nonce12, 1, pt, ct_out, pt_len)
+    compute_aead_tag(key32, nonce12, aad, aad_len, ct_out, pt_len, tag16_out)
+}
+
+pub fn chacha20_poly1305_open(
+    key32: ptr,
+    nonce12: ptr,
+    aad: ptr,
+    aad_len: i64,
+    ct: ptr,
+    ct_len: i64,
+    tag16: ptr,
+    pt_out: ptr
+) -> bool
+    effects [alloc]
+{
+    let mut expected: u8[16] = [0; 16]
+    unsafe {
+        compute_aead_tag(key32, nonce12, aad, aad_len, ct, ct_len, &mut expected[0])
+        if !ct_eq(&mut expected[0], tag16, 16) {
+            return false
+        }
+    }
+    chacha20_xor(key32, nonce12, 1, ct, pt_out, ct_len)
+    return true
+}

@@ -1,0 +1,27 @@
+module std::net::http
+
+// Typed HTTP request/response types for strict checking (full socket runtime lands in v0.7.0 / 3.12).
+pub struct Request {
+    pub body: String
+}
+
+pub struct Response {
+    pub status: i32,
+    pub body: String
+}
+
+impl Request {
+    pub fn parse_json<T>(&self) -> Result<T, String>
+        effects [alloc]
+    {
+        return Err(String::from("http socket runtime pending v0.7.0"))
+    }
+}
+
+impl Response {
+    pub fn json<T>(val: T) -> Response
+        effects [alloc]
+    {
+        return Response { status: 200, body: String::new() }
+    }
+}

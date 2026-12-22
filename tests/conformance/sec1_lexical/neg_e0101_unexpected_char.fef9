@@ -1,0 +1,11 @@
+// SPEC: 1.1
+// EXPECT: FAIL E0101
+// MODE: managed
+// STAGE2: no
+module conf::e0101
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    return $
+}

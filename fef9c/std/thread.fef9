@@ -1,0 +1,51 @@
+module std::thread
+
+// FEF9 v0.7.0 OS Threading Primitives backed by CreateThread (Windows) / pthread (POSIX).
+
+pub struct JoinHandle {
+    pub raw: ptr
+}
+
+impl JoinHandle {
+    pub fn join(&mut self) -> i64
+        effects [alloc, concurrent]
+    {
+        if ptr_to_u64(self.raw) == 0 {
+            return 0
+        }
+        let h = self.raw
+        self.raw = u64_to_ptr(0)
+        return thread_join(h)
+    }
+}
+
+impl Drop for JoinHandle {
+    fn drop(&mut self)
+        effects [alloc, concurrent]
+    {
+        if ptr_to_u64(self.raw) != 0 {
+            let h = self.raw
+            self.raw = u64_to_ptr(0)
+            let _ = thread_join(h)
+        }
+    }
+}
+
+pub fn spawn(f: fn(i64) -> i64, arg: i64) -> JoinHandle
+    effects [alloc, concurrent]
+{
+    let h = thread_spawn(f, arg)
+    return JoinHandle { raw: h }
+}
+
+pub fn sleep_ms(ms: i64)
+    effects [concurrent]
+{
+    thread_sleep_ms(ms)
+}
+
+pub fn yield_now()
+    effects [concurrent]
+{
+    thread_yield()
+}

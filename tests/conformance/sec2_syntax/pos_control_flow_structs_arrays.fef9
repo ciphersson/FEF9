@@ -1,0 +1,41 @@
+// SPEC: 2.1
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: yes
+module conf::sec2_pos
+
+struct Counter {
+    val: i64
+}
+
+impl Counter {
+    pub fn add(&mut self, delta: i64)
+        effects [no_alloc]
+    {
+        self.val += delta
+    }
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut c = Counter { val: 0 }
+    for i in 0..5 {
+        if i == 2 { continue }
+        c.add(i)
+    }
+    let mut arr: i64[4] = [0; 4]
+    let mut k: i64 = 0
+    while k < 4 {
+        arr[k] = k * 2
+        k += 1
+    }
+    loop {
+        if c.val >= 8 { break }
+        c.add(1)
+    }
+    if c.val == 8 && arr[3] == 6 && (1 + 2 * 3) == 7 && ((0xF0 ^ 0x0F) == 0xFF) {
+        return 0
+    }
+    return 1
+}

@@ -1,0 +1,1460 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Deterministic LLVM 20 IR Emitter
+// Supports Windows Managed (x86_64-pc-windows-msvc), Bare-Metal RPi4
+// (aarch64-unknown-none-elf), and --check-ub (E0702/E0706).
+// Zero timestamps, zero temp paths, guaranteed fixed-point determinism.
+// ============================================================================
+
+pub fn cg_fresh_reg(cx: &mut Compiler, prefix: ptr) -> i64
+    effects [alloc]
+{
+    let id = cx.reg_counter
+    cx.reg_counter += 1
+    let mut tmp: u8[32] = [0; 32]
+    let mut n: i64 = 0
+    let mut x = id
+    if x == 0 {
+        tmp[0] = 48
+        n = 1
+    } else {
+        let mut rev: u8[24] = [0; 24]
+        let mut rc: i64 = 0
+        while x != 0 {
+            rev[rc] = (48 + (x % 10)) as u8
+            rc += 1
+            x = x / 10
+        }
+        let mut i = rc - 1
+        while i >= 0 {
+            tmp[n] = rev[i]
+            n += 1
+            i -= 1
+        }
+    }
+    tmp[n] = 0
+    let p2 = pool_join3(cx, "%", prefix, &tmp[0])
+    return p2
+}
+
+pub fn cg_fresh_lbl(cx: &mut Compiler, prefix: ptr) -> i64
+    effects [alloc]
+{
+    let id = cx.lbl_counter
+    cx.lbl_counter += 1
+    let mut tmp: u8[24] = [0; 24]
+    let mut n: i64 = 0
+    let mut x = id
+    if x == 0 {
+        tmp[0] = 48
+        n = 1
+    } else {
+        let mut rev: u8[24] = [0; 24]
+        let mut rc: i64 = 0
+        while x != 0 {
+            rev[rc] = (48 + (x % 10)) as u8
+            rc += 1
+            x = x / 10
+        }
+        let mut i = rc - 1
+        while i >= 0 {
+            tmp[n] = rev[i]
+            n += 1
+            i -= 1
+        }
+    }
+    tmp[n] = 0
+    return pool_join3(cx, prefix, "_", &tmp[0])
+}
+
+pub fn cg_int_sid(cx: &mut Compiler, val: i64) -> i64
+    effects [alloc]
+{
+    let mut tmp: u8[32] = [0; 32]
+    let mut n: i64 = 0
+    if val == 0 {
+        tmp[0] = 48
+        tmp[1] = 0
+        return pool_add_cstr(cx, &tmp[0])
+    }
+    let mut neg = false
+    let mut x = val
+    if x < 0 {
+        neg = true
+        tmp[0] = 45
+        n = 1
+    }
+    let mut rev: u8[24] = [0; 24]
+    let mut rc: i64 = 0
+    while x != 0 {
+        let mut d = x % 10
+        if neg { d = 0 - d }
+        rev[rc] = (48 + d) as u8
+        rc += 1
+        x = x / 10
+    }
+    let mut i = rc - 1
+    while i >= 0 {
+        tmp[n] = rev[i]
+        n += 1
+        i -= 1
+    }
+    tmp[n] = 0
+    return pool_add_cstr(cx, &tmp[0])
+}
+
+pub fn cg_emit_ty(cx: &mut Compiler, which: i64, ty: i64)
+    effects [alloc]
+{
+    if ty == TY_VOID { ir_s(cx, which, "void"); return }
+    if ty == TY_BOOL { ir_s(cx, which, "i1"); return }
+    if ty == TY_I8 || ty == TY_U8 { ir_s(cx, which, "i8"); return }
+    if ty == TY_I16 || ty == TY_U16 { ir_s(cx, which, "i16"); return }
+    if ty == TY_I32 || ty == TY_U32 { ir_s(cx, which, "i32"); return }
+    if ty == TY_I64 || ty == TY_U64 { ir_s(cx, which, "i64"); return }
+    if ty == TY_F32 { ir_s(cx, which, "float"); return }
+    if ty == TY_F64 { ir_s(cx, which, "double"); return }
+    if ty == TY_STRSLICE { ir_s(cx, which, "{ ptr, i64 }"); return }
+    if ty_is_ptr(ty) { ir_s(cx, which, "ptr"); return }
+    if ty_is_struct_val(ty) {
+        let sidx = ty - TY_STRUCT_BASE
+        let mut ssid: i64 = 0
+        unsafe { ssid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        ir_ch(cx, which, 37)
+        ir_sid(cx, which, ssid)
+        return
+    }
+    if ty >= TY_ENUM_BASE && ty < TY_ARRAY_BASE {
+        ir_s(cx, which, "i64")
+        return
+    }
+    if ty_is_array(ty) {
+        let et = arr_elem_ty(cx, ty)
+        let cnt = arr_count(cx, ty)
+        ir_ch(cx, which, 91)
+        ir_i64(cx, which, cnt)
+        ir_s(cx, which, " x ")
+        cg_emit_ty(cx, which, et)
+        ir_ch(cx, which, 93)
+        return
+    }
+    ir_s(cx, which, "i64")
+}
+
+pub fn cg_ty_sid(cx: &mut Compiler, ty: i64) -> i64
+    effects [alloc]
+{
+    if ty == TY_VOID { return pool_add_cstr(cx, "void") }
+    if ty == TY_BOOL { return pool_add_cstr(cx, "i1") }
+    if ty == TY_I8 || ty == TY_U8 { return pool_add_cstr(cx, "i8") }
+    if ty == TY_I16 || ty == TY_U16 { return pool_add_cstr(cx, "i16") }
+    if ty == TY_I32 || ty == TY_U32 { return pool_add_cstr(cx, "i32") }
+    if ty == TY_I64 || ty == TY_U64 { return pool_add_cstr(cx, "i64") }
+    if ty == TY_F32 { return pool_add_cstr(cx, "float") }
+    if ty == TY_F64 { return pool_add_cstr(cx, "double") }
+    if ty_is_ptr(ty) { return pool_add_cstr(cx, "ptr") }
+    if ty_is_struct_val(ty) {
+        let sidx = ty - TY_STRUCT_BASE
+        let mut ssid: i64 = 0
+        unsafe { ssid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        return pool_join3(cx, "%", pool_ptr(cx, ssid), "")
+    }
+    return pool_add_cstr(cx, "i64")
+}
+
+pub fn cg_zero_sid(cx: &mut Compiler, ty: i64) -> i64
+    effects [alloc]
+{
+    if ty_is_ptr(ty) { return pool_add_cstr(cx, "null") }
+    if ty == TY_F32 || ty == TY_F64 { return pool_add_cstr(cx, "0.0") }
+    if ty_is_struct_val(ty) || ty_is_array(ty) { return pool_add_cstr(cx, "zeroinitializer") }
+    if ty == TY_BOOL { return pool_add_cstr(cx, "false") }
+    return pool_add_cstr(cx, "0")
+}
+
+pub fn cg_intern_str(cx: &mut Compiler, sid: i64) -> i64
+    effects [alloc]
+{
+    let mut i: i64 = 0
+    while i < cx.ir_strs_len {
+        let mut existing: i64 = 0
+        unsafe { existing = ptr_read_u64(cx.ir_strs, i) as i64 }
+        if existing == sid {
+            return i
+        }
+        i += 1
+    }
+    let idx = cx.ir_strs_len
+    let ncap = grow_cap_i64(cx.ir_strs_cap, cx.ir_strs_len, 1)
+    cx.ir_strs = buf_grow_i64(cx.ir_strs, cx.ir_strs_len, cx.ir_strs_cap, 1)
+    cx.ir_strs_cap = ncap
+    unsafe { ptr_write_u64(cx.ir_strs, idx, sid as u64) }
+    cx.ir_strs_len += 1
+    return idx
+}
+
+pub fn cg_emit_ub_trap(cx: &mut Compiler, cond_sid: i64, code: ptr, msg: ptr)
+    effects [alloc]
+{
+    cx.uses_ub_any = 1
+    cx.uses_puts = 1
+    cx.uses_exit = 1
+    let full = pool_join3(cx, code, ": ", msg)
+    let gidx = cg_intern_str(cx, full)
+    let l_trap = cg_fresh_lbl(cx, "ub_trap")
+    let l_ok = cg_fresh_lbl(cx, "ub_ok")
+    ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, cond_sid); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_trap); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_ok); ir_nl(cx, 2)
+    ir_sid(cx, 2, l_trap); ir_s(cx, 2, ":\n")
+    ir_s(cx, 2, "  call i32 @puts(ptr @.str."); ir_i64(cx, 2, gidx); ir_s(cx, 2, ")\n")
+    ir_s(cx, 2, "  call void @exit(i32 70)\n  unreachable\n")
+    ir_sid(cx, 2, l_ok); ir_s(cx, 2, ":\n")
+}
+
+pub fn cg_coerce(cx: &mut Compiler, val_sid: i64, from_ty: i64, to_ty: i64) -> i64
+    effects [alloc]
+{
+    if from_ty == to_ty || to_ty == TY_UNKNOWN || to_ty == TY_VOID { return val_sid }
+    if ty_is_ptr(from_ty) && ty_is_ptr(to_ty) { return val_sid }
+    if from_ty == TY_I64 && to_ty == TY_U64 { return val_sid }
+    if from_ty == TY_U64 && to_ty == TY_I64 { return val_sid }
+    if from_ty == TY_I32 && to_ty == TY_U32 { return val_sid }
+    if from_ty == TY_U32 && to_ty == TY_I32 { return val_sid }
+    if from_ty == TY_I16 && to_ty == TY_U16 { return val_sid }
+    if from_ty == TY_U16 && to_ty == TY_I16 { return val_sid }
+    if from_ty == TY_I8 && to_ty == TY_U8 { return val_sid }
+    if from_ty == TY_U8 && to_ty == TY_I8 { return val_sid }
+    if from_ty >= TY_ENUM_BASE && from_ty < TY_ARRAY_BASE && ty_is_int(to_ty) { return val_sid }
+    if ty_is_int(from_ty) && to_ty >= TY_ENUM_BASE && to_ty < TY_ARRAY_BASE { return val_sid }
+
+    if ty_is_ptr(from_ty) && ty_is_int(to_ty) {
+        let r = cg_fresh_reg(cx, "p2i")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = ptrtoint ptr "); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to "); cg_emit_ty(cx, 2, to_ty); ir_nl(cx, 2)
+        return r
+    }
+    if ty_is_int(from_ty) && ty_is_ptr(to_ty) {
+        let r = cg_fresh_reg(cx, "i2p")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = inttoptr "); cg_emit_ty(cx, 2, from_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to ptr\n")
+        return r
+    }
+    if ty_is_int(from_ty) && ty_is_float(to_ty) {
+        let r = cg_fresh_reg(cx, "i2f")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r)
+        if ty_is_signed_int(from_ty) { ir_s(cx, 2, " = sitofp ") } else { ir_s(cx, 2, " = uitofp ") }
+        cg_emit_ty(cx, 2, from_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to "); cg_emit_ty(cx, 2, to_ty); ir_nl(cx, 2)
+        return r
+    }
+    if ty_is_float(from_ty) && ty_is_int(to_ty) {
+        let r = cg_fresh_reg(cx, "f2i")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r)
+        if ty_is_signed_int(to_ty) { ir_s(cx, 2, " = fptosi ") } else { ir_s(cx, 2, " = fptoui ") }
+        cg_emit_ty(cx, 2, from_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to "); cg_emit_ty(cx, 2, to_ty); ir_nl(cx, 2)
+        return r
+    }
+    if from_ty == TY_F32 && to_ty == TY_F64 {
+        let r = cg_fresh_reg(cx, "fext")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = fpext float "); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to double\n")
+        return r
+    }
+    if from_ty == TY_F64 && to_ty == TY_F32 {
+        let r = cg_fresh_reg(cx, "ftrn")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = fptrunc double "); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to float\n")
+        return r
+    }
+    if (ty_is_int(from_ty) || from_ty == TY_BOOL) && (ty_is_int(to_ty) || to_ty == TY_BOOL) {
+        let fb = ty_bits(from_ty)
+        let tb = ty_bits(to_ty)
+        if fb == tb { return val_sid }
+        let r = cg_fresh_reg(cx, "icv")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r)
+        if tb < fb {
+            ir_s(cx, 2, " = trunc ")
+        } else if ty_is_signed_int(from_ty) && from_ty != TY_BOOL {
+            ir_s(cx, 2, " = sext ")
+        } else {
+            ir_s(cx, 2, " = zext ")
+        }
+        cg_emit_ty(cx, 2, from_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, val_sid); ir_s(cx, 2, " to "); cg_emit_ty(cx, 2, to_ty); ir_nl(cx, 2)
+        return r
+    }
+    return val_sid
+}
+
+pub fn cg_lvalue(cx: &mut Compiler, id: i64, out_ty: &mut i64) -> i64
+    effects [alloc]
+{
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+
+    if kind == NK_IDENT {
+        let li = find_local(cx, a)
+        if li >= 0 {
+            let slot_id = local_get(cx, li, 3)
+            *out_ty = local_get(cx, li, 1)
+            let s = cg_int_sid(cx, slot_id)
+            return pool_join3(cx, "%slot.", pool_ptr(cx, s), "")
+        }
+        let sti = find_static(cx, a)
+        if sti >= 0 {
+            let mut st_ty: i64 = 0
+            unsafe { st_ty = ptr_read_u64(cx.statics, sti * STATIC_STRIDE + 1) as i64 }
+            *out_ty = st_ty
+            return pool_join3(cx, "@", pool_ptr(cx, a), "")
+        }
+        *out_ty = TY_I64
+        return pool_add_cstr(cx, "null")
+    }
+    if kind == NK_UNARY && a == TK_STAR {
+        let p = cg_emit_expr(cx, b)
+        let pt = cx.last_ty
+        if ty_is_struct_ref(pt) {
+            *out_ty = TY_STRUCT_BASE + (pt - TY_REF_STRUCT_BASE)
+        } else if pt >= TY_REF_BASE {
+            *out_ty = pt - TY_REF_BASE
+        } else if pt >= TY_PTR_BASE && pt < TY_REF_BASE {
+            *out_ty = pt - TY_PTR_BASE
+        } else {
+            *out_ty = TY_I64
+        }
+        return p
+    }
+    if kind == NK_FIELD {
+        let mut base_ty: i64 = 0
+        let mut base_ptr: i64 = 0
+        let bnd_ty = nd_get(cx, a, 7)
+        if ty_is_struct_ref(bnd_ty) {
+            base_ptr = cg_emit_expr(cx, a)
+            base_ty = TY_STRUCT_BASE + (bnd_ty - TY_REF_STRUCT_BASE)
+        } else {
+            base_ptr = cg_lvalue(cx, a, &mut base_ty)
+            if ty_is_struct_ref(base_ty) {
+                let lp = cg_fresh_reg(cx, "srp")
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, lp); ir_s(cx, 2, " = load ptr, ptr "); ir_sid(cx, 2, base_ptr); ir_nl(cx, 2)
+                base_ptr = lp
+                base_ty = TY_STRUCT_BASE + (base_ty - TY_REF_STRUCT_BASE)
+            }
+        }
+        let sidx = base_ty - TY_STRUCT_BASE
+        let fidx = find_struct_field(cx, sidx, b)
+        let fpos = field_pos(cx, fidx)
+        *out_ty = field_ty(cx, fidx)
+        let r = cg_fresh_reg(cx, "fld")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, base_ty)
+        ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, base_ptr); ir_s(cx, 2, ", i32 0, i32 "); ir_i64(cx, 2, fpos); ir_nl(cx, 2)
+        return r
+    }
+    if kind == NK_INDEX {
+        let idx_v = cg_emit_expr(cx, b)
+        let idx_t = cx.last_ty
+        let idx64 = cg_coerce(cx, idx_v, idx_t, TY_I64)
+        let bnd_ty = nd_get(cx, a, 7)
+        if ty_is_array(bnd_ty) {
+            let mut arr_ty: i64 = 0
+            let arr_ptr = cg_lvalue(cx, a, &mut arr_ty)
+            let et = arr_elem_ty(cx, arr_ty)
+            let cnt = arr_count(cx, arr_ty)
+            if cx.check_ub != 0 && cx.mode == MODE_MANAGED {
+                let c_neg = cg_fresh_reg(cx, "oobn")
+                let c_hi = cg_fresh_reg(cx, "oobh")
+                let c_oob = cg_fresh_reg(cx, "oob")
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, c_neg); ir_s(cx, 2, " = icmp slt i64 "); ir_sid(cx, 2, idx64); ir_s(cx, 2, ", 0\n")
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, c_hi); ir_s(cx, 2, " = icmp sge i64 "); ir_sid(cx, 2, idx64); ir_s(cx, 2, ", "); ir_i64(cx, 2, cnt); ir_nl(cx, 2)
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, c_oob); ir_s(cx, 2, " = or i1 "); ir_sid(cx, 2, c_neg); ir_s(cx, 2, ", "); ir_sid(cx, 2, c_hi); ir_nl(cx, 2)
+                cg_emit_ub_trap(cx, c_oob, "E0702", "Array index out of bounds")
+            }
+            *out_ty = et
+            let r = cg_fresh_reg(cx, "gep")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, arr_ty)
+            ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, arr_ptr); ir_s(cx, 2, ", i64 0, i64 "); ir_sid(cx, 2, idx64); ir_nl(cx, 2)
+            return r
+        }
+        // Pointer indexing (e.g. argv[i])
+        let base_ptr = cg_emit_expr(cx, a)
+        let bty = cx.last_ty
+        let mut et = TY_U8
+        if bty >= TY_PTR_BASE && bty < TY_REF_BASE { et = bty - TY_PTR_BASE }
+        *out_ty = et
+        let r = cg_fresh_reg(cx, "pgep")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, et)
+        ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, base_ptr); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, idx64); ir_nl(cx, 2)
+        return r
+    }
+    *out_ty = TY_I64
+    return pool_add_cstr(cx, "null")
+}
+
+pub fn cg_emit_builtin(cx: &mut Compiler, name_sid: i64, astart: i64, acnt: i64) -> i64
+    effects [alloc]
+{
+    if pool_eq_cstr(cx, name_sid, "alloc_bytes") {
+        cx.uses_calloc = 1
+        let sz_v = cg_emit_expr(cx, kid_get(cx, astart))
+        let sz = cg_coerce(cx, sz_v, cx.last_ty, TY_I64)
+        let r = cg_fresh_reg(cx, "mem")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = call ptr @calloc(i64 "); ir_sid(cx, 2, sz); ir_s(cx, 2, ", i64 1)\n")
+        cx.last_ty = TY_PTR
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "free_bytes") {
+        cx.uses_free = 1
+        let p = cg_emit_expr(cx, kid_get(cx, astart))
+        ir_s(cx, 2, "  call void @free(ptr "); ir_sid(cx, 2, p); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "memcpy_bytes") {
+        cx.uses_memcpy = 1
+        let dst = cg_emit_expr(cx, kid_get(cx, astart))
+        let src = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let nv = cg_emit_expr(cx, kid_get(cx, astart + 2))
+        let n = cg_coerce(cx, nv, cx.last_ty, TY_I64)
+        ir_s(cx, 2, "  call void @llvm.memcpy.p0.p0.i64(ptr "); ir_sid(cx, 2, dst); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, src); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, n); ir_s(cx, 2, ", i1 false)\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "memcmp_bytes") {
+        cx.uses_memcmp = 1
+        let a = cg_emit_expr(cx, kid_get(cx, astart))
+        let b = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let nv = cg_emit_expr(cx, kid_get(cx, astart + 2))
+        let n = cg_coerce(cx, nv, cx.last_ty, TY_I64)
+        let r = cg_fresh_reg(cx, "mcmp")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = call i32 @memcmp(ptr "); ir_sid(cx, 2, a); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, b); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, n); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_I32
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "cstr_len") {
+        cx.uses_strlen = 1
+        let s = cg_emit_expr(cx, kid_get(cx, astart))
+        let r = cg_fresh_reg(cx, "slen")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = call i64 @strlen(ptr "); ir_sid(cx, 2, s); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_I64
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "ptr_add") {
+        let p = cg_emit_expr(cx, kid_get(cx, astart))
+        let ov = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let off = cg_coerce(cx, ov, cx.last_ty, TY_I64)
+        let r = cg_fresh_reg(cx, "padd")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = getelementptr inbounds i8, ptr "); ir_sid(cx, 2, p); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, off); ir_nl(cx, 2)
+        cx.last_ty = TY_PTR
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "ptr_to_u64") {
+        let p = cg_emit_expr(cx, kid_get(cx, astart))
+        let r = cg_fresh_reg(cx, "p2u")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = ptrtoint ptr "); ir_sid(cx, 2, p); ir_s(cx, 2, " to i64\n")
+        cx.last_ty = TY_U64
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "u64_to_ptr") {
+        let uv = cg_emit_expr(cx, kid_get(cx, astart))
+        let u = cg_coerce(cx, uv, cx.last_ty, TY_U64)
+        let r = cg_fresh_reg(cx, "u2p")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = inttoptr i64 "); ir_sid(cx, 2, u); ir_s(cx, 2, " to ptr\n")
+        cx.last_ty = TY_PTR
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "ptr_read_u8") || pool_eq_cstr(cx, name_sid, "ptr_read_u32") || pool_eq_cstr(cx, name_sid, "ptr_read_u64") || pool_eq_cstr(cx, name_sid, "ptr_read_f64") {
+        let mut ty = TY_U8
+        if pool_eq_cstr(cx, name_sid, "ptr_read_u32") { ty = TY_U32 }
+        else if pool_eq_cstr(cx, name_sid, "ptr_read_u64") { ty = TY_U64 }
+        else if pool_eq_cstr(cx, name_sid, "ptr_read_f64") { ty = TY_F64 }
+        let p = cg_emit_expr(cx, kid_get(cx, astart))
+        let ov = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let off = cg_coerce(cx, ov, cx.last_ty, TY_I64)
+        let gp = cg_fresh_reg(cx, "prp")
+        let r = cg_fresh_reg(cx, "prd")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, gp); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, ty)
+        ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, p); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, off); ir_nl(cx, 2)
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, ty); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, gp); ir_nl(cx, 2)
+        cx.last_ty = ty
+        return r
+    }
+    if pool_eq_cstr(cx, name_sid, "ptr_write_u8") || pool_eq_cstr(cx, name_sid, "ptr_write_u32") || pool_eq_cstr(cx, name_sid, "ptr_write_u64") || pool_eq_cstr(cx, name_sid, "ptr_write_f64") {
+        let mut ty = TY_U8
+        if pool_eq_cstr(cx, name_sid, "ptr_write_u32") { ty = TY_U32 }
+        else if pool_eq_cstr(cx, name_sid, "ptr_write_u64") { ty = TY_U64 }
+        else if pool_eq_cstr(cx, name_sid, "ptr_write_f64") { ty = TY_F64 }
+        let p = cg_emit_expr(cx, kid_get(cx, astart))
+        let ov = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let off = cg_coerce(cx, ov, cx.last_ty, TY_I64)
+        let vv = cg_emit_expr(cx, kid_get(cx, astart + 2))
+        let v = cg_coerce(cx, vv, cx.last_ty, ty)
+        let gp = cg_fresh_reg(cx, "pwp")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, gp); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, ty)
+        ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, p); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, off); ir_nl(cx, 2)
+        ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, v); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, gp); ir_nl(cx, 2)
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "mmio_read32") {
+        let av = cg_emit_expr(cx, kid_get(cx, astart))
+        let a = cg_coerce(cx, av, cx.last_ty, TY_U64)
+        let mp = cg_fresh_reg(cx, "mp")
+        let mv = cg_fresh_reg(cx, "mv")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mp); ir_s(cx, 2, " = inttoptr i64 "); ir_sid(cx, 2, a); ir_s(cx, 2, " to ptr\n")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mv); ir_s(cx, 2, " = load volatile i32, ptr "); ir_sid(cx, 2, mp); ir_s(cx, 2, ", align 4\n")
+        cx.last_ty = TY_U32
+        return mv
+    }
+    if pool_eq_cstr(cx, name_sid, "mmio_write32") {
+        let av = cg_emit_expr(cx, kid_get(cx, astart))
+        let a = cg_coerce(cx, av, cx.last_ty, TY_U64)
+        let vv = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let v = cg_coerce(cx, vv, cx.last_ty, TY_U32)
+        let mp = cg_fresh_reg(cx, "mp")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mp); ir_s(cx, 2, " = inttoptr i64 "); ir_sid(cx, 2, a); ir_s(cx, 2, " to ptr\n")
+        ir_s(cx, 2, "  store volatile i32 "); ir_sid(cx, 2, v); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, mp); ir_s(cx, 2, ", align 4\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "mmio_read8") {
+        let av = cg_emit_expr(cx, kid_get(cx, astart))
+        let a = cg_coerce(cx, av, cx.last_ty, TY_U64)
+        let mp = cg_fresh_reg(cx, "mp")
+        let mv = cg_fresh_reg(cx, "mv")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mp); ir_s(cx, 2, " = inttoptr i64 "); ir_sid(cx, 2, a); ir_s(cx, 2, " to ptr\n")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mv); ir_s(cx, 2, " = load volatile i8, ptr "); ir_sid(cx, 2, mp); ir_s(cx, 2, ", align 1\n")
+        cx.last_ty = TY_U8
+        return mv
+    }
+    if pool_eq_cstr(cx, name_sid, "mmio_write8") {
+        let av = cg_emit_expr(cx, kid_get(cx, astart))
+        let a = cg_coerce(cx, av, cx.last_ty, TY_U64)
+        let vv = cg_emit_expr(cx, kid_get(cx, astart + 1))
+        let v = cg_coerce(cx, vv, cx.last_ty, TY_U8)
+        let mp = cg_fresh_reg(cx, "mp")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, mp); ir_s(cx, 2, " = inttoptr i64 "); ir_sid(cx, 2, a); ir_s(cx, 2, " to ptr\n")
+        ir_s(cx, 2, "  store volatile i8 "); ir_sid(cx, 2, v); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, mp); ir_s(cx, 2, ", align 1\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "nop") {
+        ir_s(cx, 2, "  call void asm sideeffect \"nop\", \"\"()\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "wfe") {
+        ir_s(cx, 2, "  call void asm sideeffect \"wfe\", \"\"()\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "print_str") {
+        cx.uses_printf = 1
+        cx.uses_print_str = 1
+        let s = cg_emit_expr(cx, kid_get(cx, astart))
+        ir_s(cx, 2, "  call i32 (ptr, ...) @printf(ptr @.fmt_str, ptr "); ir_sid(cx, 2, s); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "println_str") {
+        cx.uses_puts = 1
+        let s = cg_emit_expr(cx, kid_get(cx, astart))
+        ir_s(cx, 2, "  call i32 @puts(ptr "); ir_sid(cx, 2, s); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "print_i64") {
+        cx.uses_printf = 1
+        cx.uses_print_i64 = 1
+        let v = cg_emit_expr(cx, kid_get(cx, astart))
+        let v64 = cg_coerce(cx, v, cx.last_ty, TY_I64)
+        ir_s(cx, 2, "  call i32 (ptr, ...) @printf(ptr @.fmt_i64, i64 "); ir_sid(cx, 2, v64); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "print_u64") {
+        cx.uses_printf = 1
+        cx.uses_print_u64 = 1
+        let v = cg_emit_expr(cx, kid_get(cx, astart))
+        let v64 = cg_coerce(cx, v, cx.last_ty, TY_U64)
+        ir_s(cx, 2, "  call i32 (ptr, ...) @printf(ptr @.fmt_u64, i64 "); ir_sid(cx, 2, v64); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "print_f64") {
+        cx.uses_printf = 1
+        cx.uses_print_f64 = 1
+        let v = cg_emit_expr(cx, kid_get(cx, astart))
+        let vf = cg_coerce(cx, v, cx.last_ty, TY_F64)
+        ir_s(cx, 2, "  call i32 (ptr, ...) @printf(ptr @.fmt_f64, double "); ir_sid(cx, 2, vf); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    if pool_eq_cstr(cx, name_sid, "print_hex") {
+        cx.uses_printf = 1
+        cx.uses_print_hex = 1
+        let v = cg_emit_expr(cx, kid_get(cx, astart))
+        let v64 = cg_coerce(cx, v, cx.last_ty, TY_U64)
+        ir_s(cx, 2, "  call i32 (ptr, ...) @printf(ptr @.fmt_hex, i64 "); ir_sid(cx, 2, v64); ir_s(cx, 2, ")\n")
+        cx.last_ty = TY_VOID
+        return pool_add_cstr(cx, "0")
+    }
+    cx.last_ty = TY_VOID
+    return pool_add_cstr(cx, "0")
+}
+
+pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
+    effects [alloc]
+{
+    if id < 0 { cx.last_ty = TY_VOID; return pool_add_cstr(cx, "0") }
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+    let node_ty = nd_get(cx, id, 7)
+
+    if kind == NK_INT {
+        cx.last_ty = TY_I64
+        return cg_int_sid(cx, a)
+    }
+    if kind == NK_FLOAT {
+        cx.last_ty = TY_F64
+        return a
+    }
+    if kind == NK_BOOL {
+        cx.last_ty = TY_BOOL
+        if a != 0 { return pool_add_cstr(cx, "true") }
+        return pool_add_cstr(cx, "false")
+    }
+    if kind == NK_STR {
+        let gidx = cg_intern_str(cx, a)
+        let idx_s = cg_int_sid(cx, gidx)
+        cx.last_ty = TY_PTR
+        return pool_join3(cx, "@.str.", pool_ptr(cx, idx_s), "")
+    }
+    if kind == NK_IDENT {
+        let ci = find_const(cx, a)
+        if ci >= 0 {
+            let mut cty: i64 = 0
+            let mut cv: i64 = 0
+            unsafe {
+                cty = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 1) as i64
+                cv = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 2) as i64
+            }
+            cx.last_ty = cty
+            return cg_int_sid(cx, cv)
+        }
+        let mut lt: i64 = 0
+        let lp = cg_lvalue(cx, id, &mut lt)
+        if ty_is_array(lt) {
+            cx.last_ty = lt
+            return lp
+        }
+        let r = cg_fresh_reg(cx, "ld")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, lt); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, lp); ir_nl(cx, 2)
+        cx.last_ty = lt
+        return r
+    }
+    if kind == NK_UNARY {
+        if a == TK_AMP || a == TK_MUT {
+            let mut lt: i64 = 0
+            let lp = cg_lvalue(cx, b, &mut lt)
+            if ty_is_struct_val(lt) { cx.last_ty = TY_REF_STRUCT_BASE + (lt - TY_STRUCT_BASE) }
+            else { cx.last_ty = TY_REF_BASE + lt }
+            return lp
+        }
+        if a == TK_STAR {
+            let p = cg_emit_expr(cx, b)
+            let pt = cx.last_ty
+            let mut vt = TY_I64
+            if ty_is_struct_ref(pt) { vt = TY_STRUCT_BASE + (pt - TY_REF_STRUCT_BASE) }
+            else if pt >= TY_REF_BASE { vt = pt - TY_REF_BASE }
+            else if pt >= TY_PTR_BASE && pt < TY_REF_BASE { vt = pt - TY_PTR_BASE }
+            let r = cg_fresh_reg(cx, "drf")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, vt); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, p); ir_nl(cx, 2)
+            cx.last_ty = vt
+            return r
+        }
+        let v = cg_emit_expr(cx, b)
+        let vt = cx.last_ty
+        if a == TK_MINUS {
+            let r = cg_fresh_reg(cx, "neg")
+            if ty_is_float(vt) {
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = fneg "); cg_emit_ty(cx, 2, vt); ir_ch(cx, 2, 32); ir_sid(cx, 2, v); ir_nl(cx, 2)
+            } else {
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = sub "); cg_emit_ty(cx, 2, vt); ir_s(cx, 2, " 0, "); ir_sid(cx, 2, v); ir_nl(cx, 2)
+            }
+            cx.last_ty = vt
+            return r
+        }
+        if a == TK_BANG {
+            let r = cg_fresh_reg(cx, "not")
+            if vt == TY_BOOL {
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = xor i1 "); ir_sid(cx, 2, v); ir_s(cx, 2, ", true\n")
+            } else {
+                ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = xor "); cg_emit_ty(cx, 2, vt); ir_ch(cx, 2, 32); ir_sid(cx, 2, v); ir_s(cx, 2, ", -1\n")
+            }
+            cx.last_ty = vt
+            return r
+        }
+        if a == TK_TILDE {
+            let r = cg_fresh_reg(cx, "bnot")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = xor "); cg_emit_ty(cx, 2, vt); ir_ch(cx, 2, 32); ir_sid(cx, 2, v); ir_s(cx, 2, ", -1\n")
+            cx.last_ty = vt
+            return r
+        }
+        return v
+    }
+    if kind == NK_CAST {
+        let v = cg_emit_expr(cx, a)
+        let r = cg_coerce(cx, v, cx.last_ty, b)
+        cx.last_ty = b
+        return r
+    }
+    if kind == NK_BIN {
+        // Short-circuit && and ||
+        if a == TK_AMPAMP || a == TK_PIPEPIPE {
+            let l_rhs = cg_fresh_lbl(cx, "sc_rhs")
+            let l_end = cg_fresh_lbl(cx, "sc_end")
+            let res_slot = cg_fresh_reg(cx, "sc_slot")
+            ir_s(cx, 3, "  "); ir_sid(cx, 3, res_slot); ir_s(cx, 3, " = alloca i1, align 1\n")
+            let lv = cg_emit_expr(cx, b)
+            let lb = cg_coerce(cx, lv, cx.last_ty, TY_BOOL)
+            if a == TK_AMPAMP {
+                ir_s(cx, 2, "  store i1 false, ptr "); ir_sid(cx, 2, res_slot); ir_nl(cx, 2)
+                ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, lb); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_rhs); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2)
+            } else {
+                ir_s(cx, 2, "  store i1 true, ptr "); ir_sid(cx, 2, res_slot); ir_nl(cx, 2)
+                ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, lb); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_end); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_rhs); ir_nl(cx, 2)
+            }
+            ir_sid(cx, 2, l_rhs); ir_s(cx, 2, ":\n")
+            let rv = cg_emit_expr(cx, c)
+            let rb = cg_coerce(cx, rv, cx.last_ty, TY_BOOL)
+            ir_s(cx, 2, "  store i1 "); ir_sid(cx, 2, rb); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, res_slot); ir_nl(cx, 2)
+            ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2)
+            ir_sid(cx, 2, l_end); ir_s(cx, 2, ":\n")
+            let out = cg_fresh_reg(cx, "sc")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, out); ir_s(cx, 2, " = load i1, ptr "); ir_sid(cx, 2, res_slot); ir_nl(cx, 2)
+            cx.last_ty = TY_BOOL
+            return out
+        }
+
+        let lv = cg_emit_expr(cx, b)
+        let lt = cx.last_ty
+        let rv = cg_emit_expr(cx, c)
+        let rt = cx.last_ty
+
+        let mut ct = lt
+        if ty_is_float(lt) || ty_is_float(rt) {
+            if lt == TY_F32 && rt == TY_F32 { ct = TY_F32 } else { ct = TY_F64 }
+        } else if ty_is_ptr(lt) || ty_is_ptr(rt) {
+            ct = TY_PTR
+        } else if lt == TY_I64 && ty_is_int(rt) && rt != TY_I64 {
+            ct = rt
+        } else if ty_is_int(lt) && ty_is_int(rt) && ty_bits(rt) > ty_bits(lt) {
+            ct = rt
+        }
+        let l2 = cg_coerce(cx, lv, lt, ct)
+        let r2 = cg_coerce(cx, rv, rt, ct)
+        let is_uns = ty_is_unsigned_int(ct)
+        let is_flt = ty_is_float(ct)
+
+        // Comparisons
+        if a == TK_EQEQ || a == TK_BANGEQ || a == TK_LT || a == TK_LTEQ || a == TK_GT || a == TK_GTEQ {
+            let r = cg_fresh_reg(cx, "cmp")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, r)
+            if is_flt {
+                ir_s(cx, 2, " = fcmp ")
+                if a == TK_EQEQ { ir_s(cx, 2, "oeq ") }
+                else if a == TK_BANGEQ { ir_s(cx, 2, "one ") }
+                else if a == TK_LT { ir_s(cx, 2, "olt ") }
+                else if a == TK_LTEQ { ir_s(cx, 2, "ole ") }
+                else if a == TK_GT { ir_s(cx, 2, "ogt ") }
+                else { ir_s(cx, 2, "oge ") }
+            } else {
+                ir_s(cx, 2, " = icmp ")
+                if a == TK_EQEQ { ir_s(cx, 2, "eq ") }
+                else if a == TK_BANGEQ { ir_s(cx, 2, "ne ") }
+                else if a == TK_LT { if is_uns { ir_s(cx, 2, "ult ") } else { ir_s(cx, 2, "slt ") } }
+                else if a == TK_LTEQ { if is_uns { ir_s(cx, 2, "ule ") } else { ir_s(cx, 2, "sle ") } }
+                else if a == TK_GT { if is_uns { ir_s(cx, 2, "ugt ") } else { ir_s(cx, 2, "sgt ") } }
+                else { if is_uns { ir_s(cx, 2, "uge ") } else { ir_s(cx, 2, "sge ") } }
+            }
+            cg_emit_ty(cx, 2, ct); ir_ch(cx, 2, 32); ir_sid(cx, 2, l2); ir_s(cx, 2, ", "); ir_sid(cx, 2, r2); ir_nl(cx, 2)
+            cx.last_ty = TY_BOOL
+            return r
+        }
+
+        // Checked signed i64 overflow under --check-ub
+        if cx.check_ub != 0 && cx.mode == MODE_MANAGED && ct == TY_I64 && (a == TK_PLUS || a == TK_MINUS || a == TK_STAR) {
+            let agg = cg_fresh_reg(cx, "ovfa")
+            let val = cg_fresh_reg(cx, "ovfv")
+            let flag = cg_fresh_reg(cx, "ovff")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, agg)
+            if a == TK_PLUS {
+                cx.uses_sadd_ovf = 1
+                ir_s(cx, 2, " = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 ")
+            } else if a == TK_MINUS {
+                cx.uses_ssub_ovf = 1
+                ir_s(cx, 2, " = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 ")
+            } else {
+                cx.uses_smul_ovf = 1
+                ir_s(cx, 2, " = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 ")
+            }
+            ir_sid(cx, 2, l2); ir_s(cx, 2, ", i64 "); ir_sid(cx, 2, r2); ir_s(cx, 2, ")\n")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, flag); ir_s(cx, 2, " = extractvalue { i64, i1 } "); ir_sid(cx, 2, agg); ir_s(cx, 2, ", 1\n")
+            cg_emit_ub_trap(cx, flag, "E0706", "Signed i64 arithmetic overflow")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, val); ir_s(cx, 2, " = extractvalue { i64, i1 } "); ir_sid(cx, 2, agg); ir_s(cx, 2, ", 0\n")
+            cx.last_ty = TY_I64
+            return val
+        }
+
+        let r = cg_fresh_reg(cx, "bin")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = ")
+        if a == TK_PLUS { if is_flt { ir_s(cx, 2, "fadd ") } else { ir_s(cx, 2, "add ") } }
+        else if a == TK_MINUS { if is_flt { ir_s(cx, 2, "fsub ") } else { ir_s(cx, 2, "sub ") } }
+        else if a == TK_STAR { if is_flt { ir_s(cx, 2, "fmul ") } else { ir_s(cx, 2, "mul ") } }
+        else if a == TK_SLASH { if is_flt { ir_s(cx, 2, "fdiv ") } else if is_uns { ir_s(cx, 2, "udiv ") } else { ir_s(cx, 2, "sdiv ") } }
+        else if a == TK_PERCENT { if is_flt { ir_s(cx, 2, "frem ") } else if is_uns { ir_s(cx, 2, "urem ") } else { ir_s(cx, 2, "srem ") } }
+        else if a == TK_AMP { ir_s(cx, 2, "and ") }
+        else if a == TK_PIPE { ir_s(cx, 2, "or ") }
+        else if a == TK_CARET { ir_s(cx, 2, "xor ") }
+        else if a == TK_SHL { ir_s(cx, 2, "shl ") }
+        else { if is_uns { ir_s(cx, 2, "lshr ") } else { ir_s(cx, 2, "ashr ") } }
+        cg_emit_ty(cx, 2, ct); ir_ch(cx, 2, 32); ir_sid(cx, 2, l2); ir_s(cx, 2, ", "); ir_sid(cx, 2, r2); ir_nl(cx, 2)
+        cx.last_ty = ct
+        return r
+    }
+    if kind == NK_CALL {
+        let mut ba: i64 = 0
+        let mut br: i64 = 0
+        if tc_builtin_info(cx, a, &mut ba, &mut br) {
+            return cg_emit_builtin(cx, a, b, c)
+        }
+        let fi = find_fn(cx, a)
+        if fi < 0 { cx.last_ty = TY_VOID; return pool_add_cstr(cx, "0") }
+        let pstart = fn_get(cx, fi, 1)
+        let rty = fn_get(cx, fi, 3)
+
+        // Evaluate & coerce arguments first (never nest IR emission inside call line)
+        let mut tmp: ptr = u64_to_ptr(0)
+        if c > 0 { tmp = alloc_bytes(c * 8) }
+        let mut k: i64 = 0
+        while k < c {
+            let av = cg_emit_expr(cx, kid_get(cx, b + k))
+            let pt = param_get(cx, pstart + k, 1)
+            let cv = cg_coerce(cx, av, cx.last_ty, pt)
+            unsafe { ptr_write_u64(tmp, k, cv as u64) }
+            k += 1
+        }
+        let mut ret_reg: i64 = 0
+        if rty == TY_VOID {
+            ir_s(cx, 2, "  call void @")
+        } else {
+            ret_reg = cg_fresh_reg(cx, "call")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, ret_reg); ir_s(cx, 2, " = call "); cg_emit_ty(cx, 2, rty); ir_s(cx, 2, " @")
+        }
+        ir_sid(cx, 2, a); ir_ch(cx, 2, 40)
+        k = 0
+        while k < c {
+            if k > 0 { ir_s(cx, 2, ", ") }
+            let pt = param_get(cx, pstart + k, 1)
+            let mut cv: i64 = 0
+            unsafe { cv = ptr_read_u64(tmp, k) as i64 }
+            cg_emit_ty(cx, 2, pt); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv)
+            k += 1
+        }
+        ir_s(cx, 2, ")\n")
+        if c > 0 { free_bytes(tmp) }
+        cx.last_ty = rty
+        if rty == TY_VOID { return pool_add_cstr(cx, "0") }
+        return ret_reg
+    }
+    if kind == NK_METHOD {
+        let bt = nd_get(cx, a, 7)
+        let mut self_ptr: i64 = 0
+        let mut sidx: i64 = -1
+        if ty_is_struct_ref(bt) {
+            self_ptr = cg_emit_expr(cx, a)
+            sidx = bt - TY_REF_STRUCT_BASE
+        } else {
+            let mut st: i64 = 0
+            self_ptr = cg_lvalue(cx, a, &mut st)
+            sidx = st - TY_STRUCT_BASE
+        }
+        let mut sname_sid: i64 = 0
+        unsafe { sname_sid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        let msid = pool_join3(cx, pool_ptr(cx, sname_sid), "__", pool_ptr(cx, b))
+        let fi = find_fn(cx, msid)
+        if fi < 0 { cx.last_ty = TY_VOID; return pool_add_cstr(cx, "0") }
+        let pstart = fn_get(cx, fi, 1)
+        let rty = fn_get(cx, fi, 3)
+
+        let mut tmp: ptr = u64_to_ptr(0)
+        if d > 0 { tmp = alloc_bytes(d * 8) }
+        let mut k: i64 = 0
+        while k < d {
+            let av = cg_emit_expr(cx, kid_get(cx, c + k))
+            let pt = param_get(cx, pstart + 1 + k, 1)
+            let cv = cg_coerce(cx, av, cx.last_ty, pt)
+            unsafe { ptr_write_u64(tmp, k, cv as u64) }
+            k += 1
+        }
+        let mut ret_reg: i64 = 0
+        if rty == TY_VOID {
+            ir_s(cx, 2, "  call void @")
+        } else {
+            ret_reg = cg_fresh_reg(cx, "mcall")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, ret_reg); ir_s(cx, 2, " = call "); cg_emit_ty(cx, 2, rty); ir_s(cx, 2, " @")
+        }
+        ir_sid(cx, 2, msid); ir_s(cx, 2, "(ptr "); ir_sid(cx, 2, self_ptr)
+        k = 0
+        while k < d {
+            ir_s(cx, 2, ", ")
+            let pt = param_get(cx, pstart + 1 + k, 1)
+            let mut cv: i64 = 0
+            unsafe { cv = ptr_read_u64(tmp, k) as i64 }
+            cg_emit_ty(cx, 2, pt); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv)
+            k += 1
+        }
+        ir_s(cx, 2, ")\n")
+        if d > 0 { free_bytes(tmp) }
+        cx.last_ty = rty
+        if rty == TY_VOID { return pool_add_cstr(cx, "0") }
+        return ret_reg
+    }
+    if kind == NK_FIELD || kind == NK_INDEX {
+        let mut lt: i64 = 0
+        let lp = cg_lvalue(cx, id, &mut lt)
+        let r = cg_fresh_reg(cx, "ld")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, lt); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, lp); ir_nl(cx, 2)
+        cx.last_ty = lt
+        return r
+    }
+    if kind == NK_STRUCT_INIT {
+        let sidx = find_struct(cx, a)
+        let st_ty = TY_STRUCT_BASE + sidx
+        let tmp = cg_fresh_reg(cx, "stmp")
+        ir_s(cx, 3, "  "); ir_sid(cx, 3, tmp); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, st_ty); ir_nl(cx, 3)
+        ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, st_ty); ir_s(cx, 2, " zeroinitializer, ptr "); ir_sid(cx, 2, tmp); ir_nl(cx, 2)
+        let mut k: i64 = 0
+        while k < c {
+            let fsid = kid_get(cx, b + k * 2)
+            let vexp = kid_get(cx, b + k * 2 + 1)
+            let fidx = find_struct_field(cx, sidx, fsid)
+            let fpos = field_pos(cx, fidx)
+            let fty = field_ty(cx, fidx)
+            let vv = cg_emit_expr(cx, vexp)
+            let cv = cg_coerce(cx, vv, cx.last_ty, fty)
+            let gp = cg_fresh_reg(cx, "sfp")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, gp); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, st_ty)
+            ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_s(cx, 2, ", i32 0, i32 "); ir_i64(cx, 2, fpos); ir_nl(cx, 2)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, fty); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, gp); ir_nl(cx, 2)
+            k += 1
+        }
+        let r = cg_fresh_reg(cx, "sval")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, st_ty); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_nl(cx, 2)
+        cx.last_ty = st_ty
+        return r
+    }
+    if kind == NK_ARR_REPEAT {
+        let val = cg_emit_expr(cx, a)
+        let vt = cx.last_ty
+        let at = node_ty
+        let et = arr_elem_ty(cx, at)
+        let cv = cg_coerce(cx, val, vt, et)
+        let tmp = cg_fresh_reg(cx, "atmp")
+        ir_s(cx, 3, "  "); ir_sid(cx, 3, tmp); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, at); ir_nl(cx, 3)
+        ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, at); ir_s(cx, 2, " zeroinitializer, ptr "); ir_sid(cx, 2, tmp); ir_nl(cx, 2)
+        let mut i: i64 = 0
+        while i < b {
+            let gp = cg_fresh_reg(cx, "aep")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, gp); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, at)
+            ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_s(cx, 2, ", i64 0, i64 "); ir_i64(cx, 2, i); ir_nl(cx, 2)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, et); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, gp); ir_nl(cx, 2)
+            i += 1
+        }
+        let r = cg_fresh_reg(cx, "aval")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, at); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_nl(cx, 2)
+        cx.last_ty = at
+        return r
+    }
+    if kind == NK_ARR_LIT {
+        let at = node_ty
+        let et = arr_elem_ty(cx, at)
+        let tmp = cg_fresh_reg(cx, "atmp")
+        ir_s(cx, 3, "  "); ir_sid(cx, 3, tmp); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, at); ir_nl(cx, 3)
+        let mut k: i64 = 0
+        while k < b {
+            let vv = cg_emit_expr(cx, kid_get(cx, a + k))
+            let cv = cg_coerce(cx, vv, cx.last_ty, et)
+            let gp = cg_fresh_reg(cx, "aep")
+            ir_s(cx, 2, "  "); ir_sid(cx, 2, gp); ir_s(cx, 2, " = getelementptr inbounds "); cg_emit_ty(cx, 2, at)
+            ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_s(cx, 2, ", i64 0, i64 "); ir_i64(cx, 2, k); ir_nl(cx, 2)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, et); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, gp); ir_nl(cx, 2)
+            k += 1
+        }
+        let r = cg_fresh_reg(cx, "aval")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, r); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, at); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, tmp); ir_nl(cx, 2)
+        cx.last_ty = at
+        return r
+    }
+    cx.last_ty = TY_VOID
+    return pool_add_cstr(cx, "0")
+}
+
+pub fn cg_loop_push(cx: &mut Compiler, brk_sid: i64, cont_sid: i64)
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.loop_cap, cx.loop_len, 1)
+    cx.loop_break_lbl = buf_grow_i64(cx.loop_break_lbl, cx.loop_len, cx.loop_cap, 1)
+    cx.loop_cont_lbl = buf_grow_i64(cx.loop_cont_lbl, cx.loop_len, cx.loop_cap, 1)
+    cx.loop_cap = ncap
+    unsafe {
+        ptr_write_u64(cx.loop_break_lbl, cx.loop_len, brk_sid as u64)
+        ptr_write_u64(cx.loop_cont_lbl, cx.loop_len, cont_sid as u64)
+    }
+    cx.loop_len += 1
+}
+
+pub fn cg_emit_stmt(cx: &mut Compiler, id: i64)
+    effects [alloc]
+{
+    if id < 0 || cx.block_term != 0 { return }
+    let kind = nd_get(cx, id, 0)
+    let a = nd_get(cx, id, 3)
+    let b = nd_get(cx, id, 4)
+    let c = nd_get(cx, id, 5)
+    let d = nd_get(cx, id, 6)
+    let node_ty = nd_get(cx, id, 7)
+
+    if kind == NK_BLOCK {
+        scope_push(cx)
+        let mut k: i64 = 0
+        while k < b && cx.block_term == 0 {
+            cg_emit_stmt(cx, kid_get(cx, a + k))
+            k += 1
+        }
+        scope_pop(cx)
+        return
+    }
+    if kind == NK_LET {
+        let ty = node_ty
+        let slot_id = cx.reg_counter
+        cx.reg_counter += 1
+        ir_s(cx, 3, "  %slot."); ir_i64(cx, 3, slot_id); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, ty); ir_nl(cx, 3)
+        if d >= 0 {
+            let dk = nd_get(cx, d, 0)
+            if (dk == NK_ARR_REPEAT || dk == NK_ARR_LIT) && ty_is_array(ty) {
+                nd_set(cx, d, 7, ty)
+            }
+            let vv = cg_emit_expr(cx, d)
+            let cv = cg_coerce(cx, vv, cx.last_ty, ty)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        } else {
+            let z = cg_zero_sid(cx, ty)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, z); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        }
+        let _ = local_push(cx, a, ty, b, slot_id)
+        return
+    }
+    if kind == NK_ASSIGN {
+        let mut lt: i64 = 0
+        let lp = cg_lvalue(cx, a, &mut lt)
+        let rv = cg_emit_expr(cx, b)
+        let r2 = cg_coerce(cx, rv, cx.last_ty, lt)
+        if c == TK_EQ {
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, lt); ir_ch(cx, 2, 32); ir_sid(cx, 2, r2); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, lp); ir_nl(cx, 2)
+            return
+        }
+        let cur = cg_fresh_reg(cx, "acur")
+        let nxt = cg_fresh_reg(cx, "anxt")
+        let is_flt = ty_is_float(lt)
+        let is_uns = ty_is_unsigned_int(lt)
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, cur); ir_s(cx, 2, " = load "); cg_emit_ty(cx, 2, lt); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, lp); ir_nl(cx, 2)
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, nxt); ir_s(cx, 2, " = ")
+        if c == TK_PLUSEQ { if is_flt { ir_s(cx, 2, "fadd ") } else { ir_s(cx, 2, "add ") } }
+        else if c == TK_MINUSEQ { if is_flt { ir_s(cx, 2, "fsub ") } else { ir_s(cx, 2, "sub ") } }
+        else if c == TK_STAREQ { if is_flt { ir_s(cx, 2, "fmul ") } else { ir_s(cx, 2, "mul ") } }
+        else if c == TK_SLASHEQ { if is_flt { ir_s(cx, 2, "fdiv ") } else if is_uns { ir_s(cx, 2, "udiv ") } else { ir_s(cx, 2, "sdiv ") } }
+        else if c == TK_PERCENTEQ { if is_flt { ir_s(cx, 2, "frem ") } else if is_uns { ir_s(cx, 2, "urem ") } else { ir_s(cx, 2, "srem ") } }
+        else if c == TK_AMPEQ { ir_s(cx, 2, "and ") }
+        else if c == TK_PIPEEQ { ir_s(cx, 2, "or ") }
+        else if c == TK_CARETEQ { ir_s(cx, 2, "xor ") }
+        else if c == TK_SHLEQ { ir_s(cx, 2, "shl ") }
+        else { if is_uns { ir_s(cx, 2, "lshr ") } else { ir_s(cx, 2, "ashr ") } }
+        cg_emit_ty(cx, 2, lt); ir_ch(cx, 2, 32); ir_sid(cx, 2, cur); ir_s(cx, 2, ", "); ir_sid(cx, 2, r2); ir_nl(cx, 2)
+        ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, lt); ir_ch(cx, 2, 32); ir_sid(cx, 2, nxt); ir_s(cx, 2, ", ptr "); ir_sid(cx, 2, lp); ir_nl(cx, 2)
+        return
+    }
+    if kind == NK_IF {
+        let cv = cg_emit_expr(cx, a)
+        let cb = cg_coerce(cx, cv, cx.last_ty, TY_BOOL)
+        let l_then = cg_fresh_lbl(cx, "then")
+        let l_else = cg_fresh_lbl(cx, "else")
+        let l_end = cg_fresh_lbl(cx, "ifend")
+        if c >= 0 {
+            ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, cb); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_then); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_else); ir_nl(cx, 2)
+        } else {
+            ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, cb); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_then); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2)
+        }
+        ir_sid(cx, 2, l_then); ir_s(cx, 2, ":\n")
+        cx.block_term = 0
+        cg_emit_stmt(cx, b)
+        let then_term = cx.block_term
+        if then_term == 0 { ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2) }
+        let mut else_term: i64 = 0
+        if c >= 0 {
+            ir_sid(cx, 2, l_else); ir_s(cx, 2, ":\n")
+            cx.block_term = 0
+            cg_emit_stmt(cx, c)
+            else_term = cx.block_term
+            if else_term == 0 { ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2) }
+        }
+        if c >= 0 && then_term != 0 && else_term != 0 {
+            cx.block_term = 1
+        } else {
+            ir_sid(cx, 2, l_end); ir_s(cx, 2, ":\n")
+            cx.block_term = 0
+        }
+        return
+    }
+    if kind == NK_WHILE {
+        let l_cond = cg_fresh_lbl(cx, "wcond")
+        let l_body = cg_fresh_lbl(cx, "wbody")
+        let l_end = cg_fresh_lbl(cx, "wend")
+        ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_cond); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_cond); ir_s(cx, 2, ":\n")
+        let cv = cg_emit_expr(cx, a)
+        let cb = cg_coerce(cx, cv, cx.last_ty, TY_BOOL)
+        ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, cb); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_body); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_body); ir_s(cx, 2, ":\n")
+        cg_loop_push(cx, l_end, l_cond)
+        cx.block_term = 0
+        cg_emit_stmt(cx, b)
+        cx.loop_len -= 1
+        if cx.block_term == 0 { ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_cond); ir_nl(cx, 2) }
+        ir_sid(cx, 2, l_end); ir_s(cx, 2, ":\n")
+        cx.block_term = 0
+        return
+    }
+    if kind == NK_FOR {
+        let sv = cg_emit_expr(cx, b)
+        let s64 = cg_coerce(cx, sv, cx.last_ty, TY_I64)
+        let ev = cg_emit_expr(cx, c)
+        let e64 = cg_coerce(cx, ev, cx.last_ty, TY_I64)
+        let slot_id = cx.reg_counter
+        cx.reg_counter += 1
+        ir_s(cx, 3, "  %slot."); ir_i64(cx, 3, slot_id); ir_s(cx, 3, " = alloca i64\n")
+        ir_s(cx, 2, "  store i64 "); ir_sid(cx, 2, s64); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        let l_cond = cg_fresh_lbl(cx, "fcond")
+        let l_body = cg_fresh_lbl(cx, "fbody")
+        let l_step = cg_fresh_lbl(cx, "fstep")
+        let l_end = cg_fresh_lbl(cx, "fend")
+        ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_cond); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_cond); ir_s(cx, 2, ":\n")
+        let cur = cg_fresh_reg(cx, "fi")
+        let cmp = cg_fresh_reg(cx, "fc")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, cur); ir_s(cx, 2, " = load i64, ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, cmp); ir_s(cx, 2, " = icmp slt i64 "); ir_sid(cx, 2, cur); ir_s(cx, 2, ", "); ir_sid(cx, 2, e64); ir_nl(cx, 2)
+        ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, cmp); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_body); ir_s(cx, 2, ", label %"); ir_sid(cx, 2, l_end); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_body); ir_s(cx, 2, ":\n")
+        scope_push(cx)
+        let _ = local_push(cx, a, TY_I64, 0, slot_id)
+        cg_loop_push(cx, l_end, l_step)
+        cx.block_term = 0
+        cg_emit_stmt(cx, d)
+        cx.loop_len -= 1
+        scope_pop(cx)
+        if cx.block_term == 0 { ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_step); ir_nl(cx, 2) }
+        ir_sid(cx, 2, l_step); ir_s(cx, 2, ":\n")
+        let cur2 = cg_fresh_reg(cx, "fi2")
+        let inc = cg_fresh_reg(cx, "finc")
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, cur2); ir_s(cx, 2, " = load i64, ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        ir_s(cx, 2, "  "); ir_sid(cx, 2, inc); ir_s(cx, 2, " = add i64 "); ir_sid(cx, 2, cur2); ir_s(cx, 2, ", 1\n")
+        ir_s(cx, 2, "  store i64 "); ir_sid(cx, 2, inc); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+        ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_cond); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_end); ir_s(cx, 2, ":\n")
+        cx.block_term = 0
+        return
+    }
+    if kind == NK_LOOP {
+        let l_body = cg_fresh_lbl(cx, "lbody")
+        let l_end = cg_fresh_lbl(cx, "lend")
+        ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_body); ir_nl(cx, 2)
+        ir_sid(cx, 2, l_body); ir_s(cx, 2, ":\n")
+        cg_loop_push(cx, l_end, l_body)
+        cx.block_term = 0
+        cg_emit_stmt(cx, a)
+        cx.loop_len -= 1
+        if cx.block_term == 0 { ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, l_body); ir_nl(cx, 2) }
+        ir_sid(cx, 2, l_end); ir_s(cx, 2, ":\n")
+        cx.block_term = 0
+        return
+    }
+    if kind == NK_BREAK {
+        if cx.loop_len > 0 {
+            let mut lbl: i64 = 0
+            unsafe { lbl = ptr_read_u64(cx.loop_break_lbl, cx.loop_len - 1) as i64 }
+            ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, lbl); ir_nl(cx, 2)
+            cx.block_term = 1
+        }
+        return
+    }
+    if kind == NK_CONTINUE {
+        if cx.loop_len > 0 {
+            let mut lbl: i64 = 0
+            unsafe { lbl = ptr_read_u64(cx.loop_cont_lbl, cx.loop_len - 1) as i64 }
+            ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, lbl); ir_nl(cx, 2)
+            cx.block_term = 1
+        }
+        return
+    }
+    if kind == NK_RETURN {
+        if cx.cur_ret_ty == TY_VOID || a < 0 {
+            ir_s(cx, 2, "  ret void\n")
+        } else {
+            let rv = cg_emit_expr(cx, a)
+            let cv = cg_coerce(cx, rv, cx.last_ty, cx.cur_ret_ty)
+            ir_s(cx, 2, "  ret "); cg_emit_ty(cx, 2, cx.cur_ret_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_nl(cx, 2)
+        }
+        cx.block_term = 1
+        return
+    }
+    if kind == NK_EXPR_STMT {
+        let _ = cg_emit_expr(cx, a)
+        return
+    }
+}
+
+pub fn cg_is_reserved_libc(cx: &Compiler, sid: i64) -> bool
+    effects [no_alloc]
+{
+    return pool_eq_cstr(cx, sid, "calloc")
+        || pool_eq_cstr(cx, sid, "free")
+        || pool_eq_cstr(cx, sid, "memcmp")
+        || pool_eq_cstr(cx, sid, "strlen")
+        || pool_eq_cstr(cx, sid, "puts")
+        || pool_eq_cstr(cx, sid, "printf")
+        || pool_eq_cstr(cx, sid, "exit")
+}
+
+pub fn cg_emit_rpi4_boot(cx: &mut Compiler)
+    effects [alloc]
+{
+    ir_s(cx, 0, "module asm \".section .text.boot, \\22ax\\22\"\n")
+    ir_s(cx, 0, "module asm \".global _start\"\n")
+    ir_s(cx, 0, "module asm \"_start:\"\n")
+    ir_s(cx, 0, "module asm \"    mrs x0, mpidr_el1\"\n")
+    ir_s(cx, 0, "module asm \"    and x0, x0, #3\"\n")
+    ir_s(cx, 0, "module asm \"    cbnz x0, .Lpark\"\n")
+    ir_s(cx, 0, "module asm \"    adrp x0, __stack_top\"\n")
+    ir_s(cx, 0, "module asm \"    add x0, x0, :lo12:__stack_top\"\n")
+    ir_s(cx, 0, "module asm \"    mov sp, x0\"\n")
+    ir_s(cx, 0, "module asm \"    adrp x0, __bss_start\"\n")
+    ir_s(cx, 0, "module asm \"    add x0, x0, :lo12:__bss_start\"\n")
+    ir_s(cx, 0, "module asm \"    adrp x1, __bss_end\"\n")
+    ir_s(cx, 0, "module asm \"    add x1, x1, :lo12:__bss_end\"\n")
+    ir_s(cx, 0, "module asm \".Lbss_loop:\"\n")
+    ir_s(cx, 0, "module asm \"    cmp x0, x1\"\n")
+    ir_s(cx, 0, "module asm \"    b.hs .Lbss_done\"\n")
+    ir_s(cx, 0, "module asm \"    str xzr, [x0], #8\"\n")
+    ir_s(cx, 0, "module asm \"    b .Lbss_loop\"\n")
+    ir_s(cx, 0, "module asm \".Lbss_done:\"\n")
+    ir_s(cx, 0, "module asm \"    bl kernel_main\"\n")
+    ir_s(cx, 0, "module asm \".Lpark:\"\n")
+    ir_s(cx, 0, "module asm \"    wfe\"\n")
+    ir_s(cx, 0, "module asm \"    b .Lpark\"\n")
+    ir_s(cx, 0, "module asm \".section .text\"\n\n")
+}
+
+pub fn codegen_program(cx: &mut Compiler)
+    effects [alloc]
+{
+    cx.ir_hdr_len = 0
+    cx.ir_body_len = 0
+    cx.ir_strs_len = 0
+    cx.reg_counter = 0
+    cx.lbl_counter = 0
+
+    // Pass 1: Emit all function bodies into ir_body (so ir_strs & uses_* are complete)
+    let n_fns = cx.fns_len / FN_STRIDE
+    let mut i: i64 = 0
+    while i < n_fns {
+        if fn_get(cx, i, 6) != 0 { i += 1; continue }
+        cx.ir_fn_len = 0
+        cx.ir_alloca_len = 0
+        cx.locals_len = 0
+        cx.scope_len = 0
+        cx.loop_len = 0
+        cx.block_term = 0
+        let fname = fn_get(cx, i, 0)
+        let pstart = fn_get(cx, i, 1)
+        let pcnt = fn_get(cx, i, 2)
+        let rty = fn_get(cx, i, 3)
+        let body = fn_get(cx, i, 8)
+        cx.cur_ret_ty = rty
+
+        ir_s(cx, 1, "define ")
+        cg_emit_ty(cx, 1, rty)
+        ir_s(cx, 1, " @")
+        ir_sid(cx, 1, fname)
+        ir_ch(cx, 1, 40)
+        let mut p: i64 = 0
+        while p < pcnt {
+            if p > 0 { ir_s(cx, 1, ", ") }
+            let pty = param_get(cx, pstart + p, 1)
+            cg_emit_ty(cx, 1, pty)
+            ir_s(cx, 1, " %arg.")
+            ir_i64(cx, 1, p)
+            p += 1
+        }
+        ir_s(cx, 1, ") nounwind {\nentry:\n")
+
+        // Spill parameters to entry allocas
+        p = 0
+        while p < pcnt {
+            let psid = param_get(cx, pstart + p, 0)
+            let pty = param_get(cx, pstart + p, 1)
+            let pmut = param_get(cx, pstart + p, 2)
+            let slot_id = cx.reg_counter
+            cx.reg_counter += 1
+            ir_s(cx, 3, "  %slot."); ir_i64(cx, 3, slot_id); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, pty); ir_nl(cx, 3)
+            ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, pty); ir_s(cx, 2, " %arg."); ir_i64(cx, 2, p); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+            let _ = local_push(cx, psid, pty, pmut, slot_id)
+            p += 1
+        }
+
+        cg_emit_stmt(cx, body)
+        if cx.block_term == 0 {
+            if rty == TY_VOID {
+                ir_s(cx, 2, "  ret void\n")
+            } else {
+                let z = cg_zero_sid(cx, rty)
+                ir_s(cx, 2, "  ret "); cg_emit_ty(cx, 2, rty); ir_ch(cx, 2, 32); ir_sid(cx, 2, z); ir_nl(cx, 2)
+            }
+        }
+        if cx.ir_alloca_len > 0 {
+            ir_append_bytes(cx, 1, cx.ir_alloca, cx.ir_alloca_len)
+        }
+        if cx.ir_fn_len > 0 {
+            ir_append_bytes(cx, 1, cx.ir_fn, cx.ir_fn_len)
+        }
+        ir_s(cx, 1, "}\n\n")
+        i += 1
+    }
+
+    // Pass 2: Emit deterministic header into ir_hdr
+    ir_s(cx, 0, "; FEF9 Stage-2 Self-Hosted Compiler LLVM 20 IR\n")
+    ir_s(cx, 0, "target triple = \"")
+    ir_sid(cx, 0, cx.target_sid)
+    ir_s(cx, 0, "\"\n\n")
+
+    if cx.mode == MODE_BARE && cx.has_kernel_main != 0 {
+        cg_emit_rpi4_boot(cx)
+    }
+
+    // Struct types
+    let n_st = cx.structs_len / STRUCT_STRIDE
+    i = 0
+    while i < n_st {
+        let base = i * STRUCT_STRIDE
+        let mut ssid: i64 = 0
+        let mut fs: i64 = 0
+        let mut fc: i64 = 0
+        unsafe {
+            ssid = ptr_read_u64(cx.structs, base) as i64
+            fs = ptr_read_u64(cx.structs, base + 1) as i64
+            fc = ptr_read_u64(cx.structs, base + 2) as i64
+        }
+        ir_ch(cx, 0, 37); ir_sid(cx, 0, ssid); ir_s(cx, 0, " = type { ")
+        let mut k: i64 = 0
+        while k < fc {
+            if k > 0 { ir_s(cx, 0, ", ") }
+            cg_emit_ty(cx, 0, field_ty(cx, fs + k))
+            k += 1
+        }
+        ir_s(cx, 0, " }\n")
+        i += 1
+    }
+    if n_st > 0 { ir_nl(cx, 0) }
+
+    // Static globals
+    let n_glob = cx.statics_len / STATIC_STRIDE
+    i = 0
+    while i < n_glob {
+        let mut gsid: i64 = 0
+        let mut gty: i64 = 0
+        unsafe {
+            gsid = ptr_read_u64(cx.statics, i * STATIC_STRIDE) as i64
+            gty = ptr_read_u64(cx.statics, i * STATIC_STRIDE + 1) as i64
+        }
+        ir_ch(cx, 0, 64); ir_sid(cx, 0, gsid); ir_s(cx, 0, " = internal global ")
+        cg_emit_ty(cx, 0, gty)
+        ir_s(cx, 0, " zeroinitializer\n")
+        i += 1
+    }
+    if n_glob > 0 { ir_nl(cx, 0) }
+
+    // Format strings
+    if cx.uses_print_str != 0 { ir_s(cx, 0, "@.fmt_str = private unnamed_addr constant [3 x i8] c\"%s\\00\"\n") }
+    if cx.uses_print_i64 != 0 { ir_s(cx, 0, "@.fmt_i64 = private unnamed_addr constant [6 x i8] c\"%lld\\0A\\00\"\n") }
+    if cx.uses_print_u64 != 0 { ir_s(cx, 0, "@.fmt_u64 = private unnamed_addr constant [6 x i8] c\"%llu\\0A\\00\"\n") }
+    if cx.uses_print_f64 != 0 { ir_s(cx, 0, "@.fmt_f64 = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n") }
+    if cx.uses_print_hex != 0 { ir_s(cx, 0, "@.fmt_hex = private unnamed_addr constant [6 x i8] c\"%llx\\0A\\00\"\n") }
+
+    // String literal constants
+    i = 0
+    while i < cx.ir_strs_len {
+        let mut sid: i64 = 0
+        unsafe { sid = ptr_read_u64(cx.ir_strs, i) as i64 }
+        let sp = pool_ptr(cx, sid)
+        let slen = cstr_len(sp)
+        ir_s(cx, 0, "@.str."); ir_i64(cx, 0, i); ir_s(cx, 0, " = private unnamed_addr constant [")
+        ir_i64(cx, 0, slen + 1); ir_s(cx, 0, " x i8] c\"")
+        let mut j: i64 = 0
+        while j < slen {
+            let mut ch: u8 = 0
+            unsafe { ch = ptr_read_u8(sp, j) }
+            if ch >= 32 && ch <= 126 && ch != 34 && ch != 92 {
+                ir_ch(cx, 0, ch)
+            } else {
+                ir_ch(cx, 0, 92)
+                ir_hex2(cx, 0, ch)
+            }
+            j += 1
+        }
+        ir_s(cx, 0, "\\00\"\n")
+        i += 1
+    }
+    ir_nl(cx, 0)
+
+    // Declarations (deduplicated)
+    if cx.mode == MODE_MANAGED {
+        if cx.uses_calloc != 0 { ir_s(cx, 0, "declare ptr @calloc(i64, i64)\n") }
+        if cx.uses_free != 0 { ir_s(cx, 0, "declare void @free(ptr)\n") }
+        if cx.uses_memcpy != 0 { ir_s(cx, 0, "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n") }
+        if cx.uses_memcmp != 0 { ir_s(cx, 0, "declare i32 @memcmp(ptr, ptr, i64)\n") }
+        if cx.uses_strlen != 0 { ir_s(cx, 0, "declare i64 @strlen(ptr)\n") }
+        if cx.uses_puts != 0 { ir_s(cx, 0, "declare i32 @puts(ptr)\n") }
+        if cx.uses_printf != 0 { ir_s(cx, 0, "declare i32 @printf(ptr, ...)\n") }
+        if cx.uses_exit != 0 { ir_s(cx, 0, "declare void @exit(i32)\n") }
+        if cx.uses_sadd_ovf != 0 { ir_s(cx, 0, "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n") }
+        if cx.uses_ssub_ovf != 0 { ir_s(cx, 0, "declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n") }
+        if cx.uses_smul_ovf != 0 { ir_s(cx, 0, "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n") }
+
+        i = 0
+        while i < n_fns {
+            if fn_get(cx, i, 6) == 0 { i += 1; continue }
+            let ename = fn_get(cx, i, 0)
+            if cg_is_reserved_libc(cx, ename) { i += 1; continue }
+            let pstart = fn_get(cx, i, 1)
+            let pcnt = fn_get(cx, i, 2)
+            let rty = fn_get(cx, i, 3)
+            ir_s(cx, 0, "declare "); cg_emit_ty(cx, 0, rty); ir_s(cx, 0, " @"); ir_sid(cx, 0, ename); ir_ch(cx, 0, 40)
+            let mut p: i64 = 0
+            while p < pcnt {
+                if p > 0 { ir_s(cx, 0, ", ") }
+                cg_emit_ty(cx, 0, param_get(cx, pstart + p, 1))
+                p += 1
+            }
+            ir_s(cx, 0, ")\n")
+            i += 1
+        }
+        ir_nl(cx, 0)
+    }
+}

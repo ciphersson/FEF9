@@ -1,0 +1,53 @@
+{
+  "01_matmul": {
+    "fef9": {
+      "median_ms": 137.427,
+      "p95_ms": 142.245,
+      "min_ms": 132.715
+    },
+    "cpp": {
+      "median_ms": 290.792,
+      "p95_ms": 311.924,
+      "min_ms": 269.82
+    },
+    "rust": {
+      "median_ms": 293.422,
+      "p95_ms": 312.84,
+      "min_ms": 280.135
+    }
+  },
+  "02_lu_solve": {
+    "fef9": {
+      "median_ms": 15.095,
+      "p95_ms": 15.23,
+      "min_ms": 14.861
+    },
+    "cpp": {
+      "median_ms": 15.181,
+      "p95_ms": 15.415,
+      "min_ms": 15.056
+    },
+    "rust": {
+      "median_ms": 15.391,
+      "p95_ms": 15.612,
+      "min_ms": 15.292
+    }
+  },
+  "03_bump_alloc": {
+    "fef9": {
+      "median_ms": 5.096,
+      "p95_ms": 5.368,
+      "min_ms": 4.978
+    },
+    "cpp": {
+      "median_ms": 25.615,
+      "p95_ms": 26.272,
+      "min_ms": 25.361
+    },
+    "rust": {
+      "median_ms": 6.911,
+      "p95_ms": 7.746,
+      "min_ms": 6.824
+    }
+  }
+}

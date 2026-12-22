@@ -1,0 +1,147 @@
+module std::fs
+
+// FEF9 v0.7.0 Streaming File & Directory Operations with deterministic Drop.
+
+pub struct File {
+    pub handle: ptr
+}
+
+impl File {
+    pub fn open(path: &str) -> Result<File, i32>
+        effects [alloc, io]
+    {
+        let p = String::from(path)
+        let fp = fs_open(p.as_cstr(), "rb")
+        if ptr_to_u64(fp) == 0 {
+            return Err(1)
+        }
+        return Ok(File { handle: fp })
+    }
+
+    pub fn create(path: &str) -> Result<File, i32>
+        effects [alloc, io]
+    {
+        let p = String::from(path)
+        let fp = fs_open(p.as_cstr(), "wb")
+        if ptr_to_u64(fp) == 0 {
+            return Err(2)
+        }
+        return Ok(File { handle: fp })
+    }
+
+    pub fn read(&mut self, buf: ptr, len: i64) -> i64
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) == 0 { return 0 }
+        return fs_read(self.handle, buf, len)
+    }
+
+    pub fn write(&mut self, buf: ptr, len: i64) -> i64
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) == 0 { return 0 }
+        return fs_write(self.handle, buf, len)
+    }
+
+    pub fn write_str(&mut self, s: &str) -> i64
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) == 0 { return 0 }
+        return fs_write(self.handle, s.ptr, s.len)
+    }
+
+    pub fn seek(&mut self, off: i64, whence: i32) -> i64
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) == 0 { return -1 }
+        return fs_seek(self.handle, off, whence)
+    }
+
+    pub fn flush(&mut self) -> bool
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) == 0 { return false }
+        return fs_flush(self.handle) == 0
+    }
+
+    pub fn close(&mut self)
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) != 0 {
+            let _ = fs_close(self.handle)
+            self.handle = u64_to_ptr(0)
+        }
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self)
+        effects [io]
+    {
+        if ptr_to_u64(self.handle) != 0 {
+            let _ = fs_close(self.handle)
+            self.handle = u64_to_ptr(0)
+        }
+    }
+}
+
+pub fn exists(path: &str) -> bool
+    effects [alloc, io]
+{
+    let p = String::from(path)
+    return fs_exists(p.as_cstr())
+}
+
+pub fn is_dir(path: &str) -> bool
+    effects [alloc, io]
+{
+    let p = String::from(path)
+    return fs_is_dir(p.as_cstr())
+}
+
+pub fn remove_file(path: &str) -> bool
+    effects [alloc, io]
+{
+    let p = String::from(path)
+    return fs_remove_file(p.as_cstr())
+}
+
+pub fn create_dir(path: &str) -> bool
+    effects [alloc, io]
+{
+    let p = String::from(path)
+    return fs_mkdir(p.as_cstr())
+}
+
+pub fn read_dir(path: &str) -> Vec<String>
+    effects [alloc, io]
+{
+    let p = String::from(path)
+    let raw = fs_list_dir(p.as_cstr())
+    let mut out: Vec<String> = Vec::<String>::new()
+    if ptr_to_u64(raw) == 0 {
+        return out
+    }
+    let mut i: i64 = 0
+    let mut cur = String::new()
+    unsafe {
+        loop {
+            let b = ptr_read_u8(raw, i)
+            if b == 0 { break }
+            if b == 10 {
+                if cur.len() > 0 {
+                    out.push(cur)
+                    cur = String::new()
+                }
+            } else {
+                cur.push_byte(b)
+            }
+            i += 1
+        }
+    }
+    if cur.len() > 0 {
+        out.push(cur)
+    }
+    free_bytes(raw)
+    return out
+}

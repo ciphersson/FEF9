@@ -1,0 +1,104 @@
+module std::utf8
+
+// Pure-FEF9 UTF-8 decoding and validation module (zero extern "C").
+
+pub pure fn utf8_char_count(buf: ptr, len: i64) -> i64
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    let mut count: i64 = 0
+    unsafe {
+        while i < len {
+            let b = ptr_read_u8(buf, i) as i64
+            if (b & 0x80) == 0 {
+                i += 1
+            } else if (b & 0xE0) == 0xC0 {
+                i += 2
+            } else if (b & 0xF0) == 0xE0 {
+                i += 3
+            } else if (b & 0xF8) == 0xF0 {
+                i += 4
+            } else {
+                i += 1
+            }
+            count += 1
+        }
+    }
+    return count
+}
+
+pub pure fn utf8_char_at(buf: ptr, len: i64, idx: i64) -> u32
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    let mut cur: i64 = 0
+    unsafe {
+        while i < len {
+            let b0 = ptr_read_u8(buf, i) as u32
+            let mut step: i64 = 1
+            let mut cp: u32 = b0
+            if (b0 & 0x80) == 0 {
+                step = 1
+                cp = b0
+            } else if (b0 & 0xE0) == 0xC0 && i + 1 < len {
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                step = 2
+                cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+            } else if (b0 & 0xF0) == 0xE0 && i + 2 < len {
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                let b2 = ptr_read_u8(buf, i + 2) as u32
+                step = 3
+                cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            } else if (b0 & 0xF8) == 0xF0 && i + 3 < len {
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                let b2 = ptr_read_u8(buf, i + 2) as u32
+                let b3 = ptr_read_u8(buf, i + 3) as u32
+                step = 4
+                cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            }
+            if cur == idx {
+                return cp
+            }
+            i += step
+            cur += 1
+        }
+    }
+    return 0
+}
+
+pub pure fn utf8_is_valid(buf: ptr, len: i64) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    unsafe {
+        while i < len {
+            let b0 = ptr_read_u8(buf, i) as u32
+            if (b0 & 0x80) == 0 {
+                i += 1
+            } else if (b0 & 0xE0) == 0xC0 {
+                if i + 1 >= len { return false }
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                if (b1 & 0xC0) != 0x80 { return false }
+                if b0 < 0xC2 { return false }
+                i += 2
+            } else if (b0 & 0xF0) == 0xE0 {
+                if i + 2 >= len { return false }
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                let b2 = ptr_read_u8(buf, i + 2) as u32
+                if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+                i += 3
+            } else if (b0 & 0xF8) == 0xF0 {
+                if i + 3 >= len { return false }
+                let b1 = ptr_read_u8(buf, i + 1) as u32
+                let b2 = ptr_read_u8(buf, i + 2) as u32
+                let b3 = ptr_read_u8(buf, i + 3) as u32
+                if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return false }
+                if b0 > 0xF4 { return false }
+                i += 4
+            } else {
+                return false
+            }
+        }
+    }
+    return true
+}

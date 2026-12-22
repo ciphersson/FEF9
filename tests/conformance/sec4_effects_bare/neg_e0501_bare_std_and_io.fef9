@@ -1,0 +1,11 @@
+// SPEC: 4.4
+// EXPECT: FAIL E0501
+// MODE: bare
+// STAGE2: yes
+module conf::e0501
+
+pub fn f()
+    effects [io]
+{
+    println_str("no os")
+}

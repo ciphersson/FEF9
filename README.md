@@ -1,0 +1,298 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/fef9-logo.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/fef9-logo-light.png">
+  <img alt="FEF9 (Frank Edward Forrester 9000) Logo" src="assets/fef9-logo-light.png" width="380">
+</picture>
+
+# FEF9 `v1.0.0`
+
+**Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
+
+*Fortran-class numerical throughput. Rust-class safety with zero manual lifetime annotations. Modern ergonomics. AI-native clarity.*
+
+[![Version](https://img.shields.io/badge/version-1.0.0-FFC107?style=for-the-badge)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0D6EFD?style=for-the-badge)](LICENSE)
+[![LLVM 20](https://img.shields.io/badge/backend-LLVM%2020-262B31?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
+[![Self-Hosted](https://img.shields.io/badge/self--hosted-Stage--2%20fixed%20point-FF6B00?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
+[![Conformance](https://img.shields.io/badge/conformance-54%2F54%20S0%20%7C%2024%2F24%20S2-198754?style=for-the-badge)](tests/conformance/)
+[![Bare-Metal](https://img.shields.io/badge/bare--metal-Raspberry%20Pi%204-C51A4A?style=for-the-badge)](docs/BARE_METAL_RPI4.md)
+
+[Quick Start](#quick-start) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
+
+</div>
+
+---
+
+## Why FEF9?
+
+**FEF9** (*Frank Edward Forrester 9000*) is an LLVM-backed systems, numerical, and application programming language designed around **four equal pillars**:
+
+1. **Fortran-Class Performance:** Contiguous stack/static arrays, built-in `@` matrix multiplication lowered to AVX2/FMA kernels, `noalias` semantics, and zero garbage collection.
+2. **Rust-Class Safety Without `<'a>` Lifetimes:** Single ownership, deterministic reverse-order `Drop` (RAII), CFG borrow checking (`E0402`-`E0407`), permanent ban on manual lifetime annotations (`E0401`), explicit `effects [...]`, and a runtime `--check-ub` shadow verifier (`E0701`-`E0706`) with zero overhead in `--release`.
+3. **Modern Ergonomics:** Newline-terminated syntax (no trailing semicolons), generics + const generics + traits, algebraic enums with exhaustive `match`, `Option<T>` / `Result<T, E>` + `?`, owned `String` / `Vec<T>` / `HashMap<K, V>`, closures, `@json` reflection, and stackless `async fn` / `.await`.
+4. **Built for AI Agents & LLMs:** Explicit local effect contracts, one canonical syntax, structured JSON diagnostics, strict `unsafe`/`ffi` boundaries (`E0901`-`E0902`), and reproducible SHA-256 lockfiles (`E0903`, `E1003`).
+
+> **Self-hosted & verified:** FEF9 `v1.0.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 170 functions) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
+
+---
+
+## Verified Benchmarks
+
+From [`benchmark_unbiased/RESULTS.md`](benchmark_unbiased/RESULTS.md) (Intel Core i5-9400F, 31.89 GB RAM, Windows 10, LLVM `20.1.8`, `rustc 1.89.0`, `gfortran 14.1.0`, `node v24.19.0`, `python 3.12.4`; 3 interleaved warmups + 15 interleaved timed rounds; SHA-256 output verified before timing; no outliers excluded).
+
+### Tier A: Equal-Algorithm Core Language (Median Runtime, ms)
+
+| Task | FEF9 | C++ | Rust | Fortran | Node.js | Python | FEF9 Rank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`nbody`** (5M steps) | 177.186 | **166.008** | 183.002 | 324.260 | 610.447 | 32,635.018 | 2nd |
+| **`mandelbrot`** (2000x2000) | **153.014** | 311.149 | 325.126 | 314.464 | 408.877 | 12,065.501 | **1st** |
+| **`binary_trees`** (depth 18) | **309.846** | 3,805.838 | 4,142.669 | 3,760.716 | 961.103 | 9,829.045 | **1st** |
+| **`matrix_multiply`** (1024x1024) | **226.275** | 310.176 | 293.487 | 251.044 | 2,074.611 | TIMEOUT | **1st** |
+| **`file_word_count`** (100 MB) | **391.866** | 493.849 | 812.987 | 558.461 | 4,693.006 | 4,386.673 | **1st** |
+
+*Separate intrinsic note:* FEF9's built-in 64x64x64 tiled 4x4 AVX2/FMA `matmul_f64` micro-kernel completes 1024x1024 matmul in **143.124 ms** median (reported separately from the equal-algorithm `i-k-j` loop above).
+
+### Tier B: Stdlib Reality Check (Median Runtime, ms)
+
+| Task | FEF9 | C++ | Rust | Fortran | Node.js | Python | FEF9 Rank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **`json_parse`** (50 MB) | **97.164** | 133.937 | 102.615 | 118.399 | 691.798 | 1,364.025 | **1st** |
+| **`regex_dna`** (1M bases) | **109.656** | 3,979.138 | DNF* | DNF* | 135.100 | 676.663 | **1st** |
+
+*\*Rust and Fortran have no regex engine in their standard libraries; FEF9 uses pure-FEF9 `std::regex`.*  
+Full methodology, raw numbers, and `correctness_traps` results: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+---
+
+## Quick Start
+
+**Prerequisites:** Rust (stable 1.80+), LLVM/Clang 20+, Python 3.10+.
+
+```bash
+# 1. Build Stage-0 compiler (only depends on std, serde, serde_json)
+cd fef9c
+cargo build --release
+
+# 2. Check version
+./target/release/fef9c --version
+
+# 3. Check, lint, build, and run an example
+./target/release/fef9c check ../examples/hello.fef9
+./target/release/fef9c lint ../examples/hello.fef9
+./target/release/fef9c build ../examples/hello.fef9 --release -o hello
+./hello
+
+# 4. Run full verification suites
+cargo test --test fuzz_smoke
+cargo test --test integration_tests
+./target/release/fef9c test --check-ub
+cd ..
+python tests/conformance/run_conformance.py --stage0 fef9c/target/release/fef9c
+```
+
+See [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) for Windows/Linux/macOS setup, CodeView PDB / DWARF v5 debugging, and VS Code integration.
+
+---
+
+## Language Tour
+
+### 1. Explicit Effects & Pure Functions
+```fef9
+module app::hello
+
+pub pure fn square(x: i64) -> i64
+    effects [no_alloc]
+    pre { x >= 0 }
+    post(res) { res >= x }
+{
+    return x * x
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    println_str("Hello from FEF9 v1.0.0!")
+    print_i64(square(7))
+    return 0
+}
+```
+
+### 2. Generics, Traits, `Result<T, E>`, and `?`
+```fef9
+pub fn pick_max<T: Ord>(a: T, b: T) -> T
+    effects [no_alloc]
+{
+    if a > b { return a }
+    return b
+}
+
+pub fn safe_div(a: i64, b: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if b == 0 { return Err(1) }
+    return Ok(a / b)
+}
+
+pub fn compute() -> Result<i64, i32>
+    effects [no_alloc]
+{
+    let q = safe_div(84, 2)?
+    return Ok(pick_max::<i64>(q, 10))
+}
+```
+
+### 3. Owned Collections & Deterministic `Drop`
+```fef9
+pub fn demo() -> i64
+    effects [alloc]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(10)
+    v.push(32)
+    let mut s = String::from("FEF9")
+    s.push_str(" v1.0.0")
+    return v.len() + s.len()
+}
+```
+
+### 4. Matrix Multiplication (`@`)
+```fef9
+pub fn mat_mul(a: f64[2, 3], b: f64[3, 2]) -> f64[2, 2]
+    effects [no_alloc]
+{
+    return a @ b
+}
+```
+
+### 5. Stackless `async fn` / `.await` (Even on Bare Metal)
+```fef9
+pub async fn fetch_value(x: i64) -> i64
+    effects [no_alloc]
+{
+    let _y = YieldOnce::new().await
+    return x * 2
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    if block_on(fetch_value(21)) == 42 { return 0 }
+    return 1
+}
+```
+
+### 6. Bare-Metal Raspberry Pi 4 MMIO (`--mode=bare`)
+```fef9
+const UART0_DR: u64 = 0xFE201000
+const UART0_FR: u64 = 0xFE201018
+
+pub fn uart_putc(ch: u8)
+    effects [hw_io]
+{
+    unsafe {
+        while (mmio_read32(UART0_FR) & (1 << 5)) != 0 {
+            nop()
+        }
+        mmio_write32(UART0_DR, ch as u32)
+    }
+}
+```
+
+---
+
+## Architecture & Self-Hosting
+
+```mermaid
+flowchart LR
+    SRC[".fef9 Source"] --> FE["Lexer & Parser<br/>(frontend.rs)"]
+    FE --> MOD["Module Graph<br/>(modules.rs)"]
+    MOD --> ASYNC["Async Lowering<br/>(async_lower.rs)"]
+    ASYNC --> MONO["Monomorphizer<br/>(monomorph.rs)"]
+    MONO --> CHK["Type / Borrow / Effect / FFI<br/>(E0301-E1005)"]
+    CHK --> CG["LLVM 20 IR Codegen<br/>(+ optional --check-ub)"]
+    CG --> BIN["Native EXE / ELF / Mach-O<br/>or RPi4 kernel8.img"]
+```
+
+```mermaid
+flowchart LR
+    S0["Stage-0<br/>(Rust fef9c)"] -->|compiles compiler/| S1["Stage-1<br/>fef9c_stage1"]
+    S1 -->|compiles compiler/| S2["Stage-2<br/>fef9c_stage2 + stage2.ll"]
+    S2 -->|compiles compiler/| S3["Stage-3<br/>fef9c_stage3 + stage3.ll"]
+    S2 -.->|"SHA-256 bit-for-bit match<br/>956,335 bytes"| S3
+```
+
+Fixed-point hash verified on `compiler/main.fef9` (11 modules, 170 functions):
+```text
+stage2.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B42DC3D2F1BAA600BD
+stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B42DC3D2F1BAA600BD
+```
+
+---
+
+## Feature & Verification Status (`v1.0.0`)
+
+| Area | Status |
+| --- | --- |
+| Formal Language Spec | [`spec/FEF9_SPEC_1.0.md`](spec/FEF9_SPEC_1.0.md) (Sections 1-7 + complete Diagnostic Code Registry) |
+| Conformance Suite | Stage-0 **`54/54`**, Stage-2 **`24/24`**, 100% of documented diagnostic codes tested |
+| Integration & Fuzz Tests | **`60/60`** integration tests, **`5,000/5,000`** fuzz inputs (0 panics) |
+| `--check-ub` Shadow Verifier | `E0701`-`E0706` (heap UAF/double-free, OOB, uninit, aliasing, MMIO align, `i64` overflow) |
+| Pure-FEF9 Crypto | FIPS 180-4 SHA-256, RFC 4231 HMAC-SHA256, RFC 8439 Poly1305 & ChaCha20-Poly1305 AEAD |
+| Concurrency & Async | `std::thread`, `std::sync` (`seq_cst` atomics, mutex, channel), stackless `async fn`/`.await` |
+| Tooling | `fef9c lsp` + VS Code extension (`ide/vscode-fef9/`), CodeView PDB & DWARF v5 (`-g`) |
+| Package Manager | `fef9.toml` workspaces, SemVer solver (`E1004`), `fef9.lock.json` (`E1003`), effect sandboxing (`E1002`) |
+| Platforms | Windows (`x86_64`), Linux (`x86_64` WSL2 verified + `aarch64` `.o`), macOS (`aarch64` Mach-O `.o`), RPi4 bare-metal ELF + `kernel8.img` |
+
+---
+
+## Documentation Index
+
+- [`spec/FEF9_SPEC_1.0.md`](spec/FEF9_SPEC_1.0.md) - Formal normative language specification
+- [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md) - Installation, CLI reference, debugging, testing
+- [`docs/LANGUAGE_GUIDE.md`](docs/LANGUAGE_GUIDE.md) - Practical tour of FEF9 features and idioms
+- [`docs/COMPILER_ARCHITECTURE.md`](docs/COMPILER_ARCHITECTURE.md) - Stage-0 pipeline, Stage-2 self-hosting, target matrix
+- [`docs/STDLIB_REFERENCE.md`](docs/STDLIB_REFERENCE.md) - Standard library modules and compiler builtins
+- [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) - Complete `E0001`-`E1005` & `L0101`-`L0104` reference
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) - Benchmark methodology, full tables, reproduction
+- [`docs/AI_AGENT_GUIDE.md`](docs/AI_AGENT_GUIDE.md) - AI/LLM coding patterns and verification loop
+- [`docs/BARE_METAL_RPI4.md`](docs/BARE_METAL_RPI4.md) - Freestanding AArch64 kernel guide
+- [`docs/GITHUB_UPLOAD_GUIDE.md`](docs/GITHUB_UPLOAD_GUIDE.md) - Step-by-step first push & release tagging guide
+
+---
+
+## Roadmap
+
+- **Shipped (`v0.6.0` - `v1.0.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, and conformance suite.
+- **Next (`v1.1.0` AI-Native Ecosystem, `3.20`-`3.25`):** Compressed 2k-4k token LLM spec (`FEF9_LLM_SPEC.md` / `llms.txt`), single-patch `--format=json` self-repair diagnostics, expanded canonical `fmt`/`lint`, fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary contract audit JSON, and public idiomatic FEF9 apps + 50-100 task frontier model eval suite.
+- **Future (Paused):** ForgeOS experimental operating system written 100% in FEF9 is intentionally paused while the FEF9 ecosystem and showcase applications mature.
+
+---
+
+## Repository Layout
+
+```text
+.
+├── fef9c/               # Stage-0 Rust compiler, stdlib (std/), and integration/fuzz tests
+├── compiler/            # Stage-2 pure-FEF9 self-hosted compiler (11 modules + selfhost_front.fef9)
+├── spec/                # Formal normative specification (FEF9_SPEC_1.0.md)
+├── tests/conformance/   # Section-by-section conformance suite & Python runner
+├── kernel/              # Bare-metal Raspberry Pi 4 kernel example, linker script, boot checklist
+├── ide/vscode-fef9/     # VS Code extension & TextMate grammar
+├── examples/            # Concise runnable FEF9 examples
+├── apps/weather_66434/  # Real desktop GUI weather app written in FEF9
+├── benchmarks/          # Suite 1: FEF9 vs C++ vs Rust
+├── benchmark_unbiased/  # Suite 2: Unbiased 6-language benchmark suite & RESULTS.md
+├── docs/                # In-depth user, compiler, stdlib, and AI guides
+├── assets/              # Dual-theme logo assets
+└── .github/             # CI workflow, issue templates, PR template
+```
+
+---
+
+## Contributing & License
+
+Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md).
+
+FEF9 is released under the **[MIT License](LICENSE)**. Copyright (c) 2026 Frank Edward Forrester & FEF9 Contributors.

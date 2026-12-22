@@ -1,0 +1,13 @@
+// SPEC: 6.2
+// EXPECT: FAIL E0901
+// MODE: managed
+// STAGE2: yes
+module conf::e0901
+
+extern "C" fn puts(s: ptr) -> i32
+
+pub fn f()
+    effects [ffi]
+{
+    let _ = puts("no unsafe")
+}

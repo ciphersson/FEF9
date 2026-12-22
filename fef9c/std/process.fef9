@@ -1,0 +1,28 @@
+module std::process
+
+// FEF9 v0.7.0 Child Process Execution & Process Exit.
+
+pub struct Output {
+    pub exit_code: i32,
+    pub stdout: String
+}
+
+pub fn run_command(cmd: &str) -> Output
+    effects [alloc, proc]
+{
+    let c = String::from(cmd)
+    let mut code: i32 = -1
+    let buf = proc_run_capture(c.as_cstr(), &mut code)
+    let mut out = String::new()
+    if ptr_to_u64(buf) != 0 {
+        out = String::from_cstr(buf)
+        free_bytes(buf)
+    }
+    return Output { exit_code: code, stdout: out }
+}
+
+pub fn exit_process(code: i32)
+    effects [proc]
+{
+    proc_exit(code)
+}

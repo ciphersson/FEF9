@@ -1,0 +1,205 @@
+module std::net
+
+// FEF9 v0.7.0 Native Networking (TCP, UDP, DNS) backed by Winsock2 / POSIX sockets.
+
+pub struct TcpStream {
+    pub fd: i64
+}
+
+impl TcpStream {
+    pub fn connect(host: &str, port: i32) -> Result<TcpStream, i32>
+        effects [alloc, net]
+    {
+        let h = String::from(host)
+        let fd = net_tcp_connect(h.as_cstr(), port)
+        if fd < 0 {
+            return Err(1)
+        }
+        return Ok(TcpStream { fd: fd })
+    }
+
+    pub fn read(&self, buf: ptr, len: i64) -> i64
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_tcp_read(self.fd, buf, len)
+    }
+
+    pub fn write(&self, buf: ptr, len: i64) -> i64
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_tcp_write(self.fd, buf, len)
+    }
+
+    pub fn write_str(&self, s: &str) -> i64
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_tcp_write(self.fd, s.ptr, s.len)
+    }
+
+    pub fn read_all(&self) -> String
+        effects [alloc, net]
+    {
+        let mut out = String::with_capacity(256)
+        if self.fd < 0 { return out }
+        let buf = alloc_bytes(4096)
+        unsafe {
+            loop {
+                let n = net_tcp_read(self.fd, buf, 4095)
+                if n <= 0 { break }
+                ptr_write_u8(buf, n, 0)
+                out.push_str(str_slice_from_raw(buf, n))
+            }
+        }
+        free_bytes(buf)
+        return out
+    }
+
+    pub fn close(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_tcp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+impl Drop for TcpStream {
+    fn drop(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_tcp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+pub struct TcpListener {
+    pub fd: i64
+}
+
+impl TcpListener {
+    pub fn bind(host: &str, port: i32) -> Result<TcpListener, i32>
+        effects [alloc, net]
+    {
+        let h = String::from(host)
+        let fd = net_tcp_listen(h.as_cstr(), port)
+        if fd < 0 {
+            return Err(1)
+        }
+        return Ok(TcpListener { fd: fd })
+    }
+
+    pub fn local_port(&self) -> i32
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_tcp_local_port(self.fd)
+    }
+
+    pub fn accept(&self) -> Result<TcpStream, i32>
+        effects [net]
+    {
+        if self.fd < 0 { return Err(1) }
+        let cfd = net_tcp_accept(self.fd)
+        if cfd < 0 { return Err(2) }
+        return Ok(TcpStream { fd: cfd })
+    }
+
+    pub fn close(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_tcp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+impl Drop for TcpListener {
+    fn drop(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_tcp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+pub struct UdpSocket {
+    pub fd: i64
+}
+
+impl UdpSocket {
+    pub fn bind(host: &str, port: i32) -> Result<UdpSocket, i32>
+        effects [alloc, net]
+    {
+        let h = String::from(host)
+        let fd = net_udp_bind(h.as_cstr(), port)
+        if fd < 0 {
+            return Err(1)
+        }
+        return Ok(UdpSocket { fd: fd })
+    }
+
+    pub fn local_port(&self) -> i32
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_tcp_local_port(self.fd)
+    }
+
+    pub fn send_to(&self, host: &str, port: i32, buf: ptr, len: i64) -> i64
+        effects [alloc, net]
+    {
+        if self.fd < 0 { return -1 }
+        let h = String::from(host)
+        return net_udp_send_to(self.fd, h.as_cstr(), port, buf, len)
+    }
+
+    pub fn recv_from(&self, buf: ptr, len: i64, out_port: *mut i32) -> i64
+        effects [net]
+    {
+        if self.fd < 0 { return -1 }
+        return net_udp_recv_from(self.fd, buf, len, out_port)
+    }
+
+    pub fn close(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_udp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+impl Drop for UdpSocket {
+    fn drop(&mut self)
+        effects [net]
+    {
+        if self.fd >= 0 {
+            let _ = net_udp_close(self.fd)
+            self.fd = -1
+        }
+    }
+}
+
+pub fn dns_resolve(host: &str) -> Option<String>
+    effects [alloc, net]
+{
+    let h = String::from(host)
+    let mut buf: u8[64] = [0; 64]
+    unsafe {
+        let n = net_dns_resolve_v4(h.as_cstr(), &mut buf[0], 64)
+        if n <= 0 {
+            return None
+        }
+        return Some(String::from_cstr(&mut buf[0]))
+    }
+}

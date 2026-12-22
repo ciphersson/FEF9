@@ -1,0 +1,162 @@
+module bench::binary_trees
+
+// Tier A binary_trees: 100% pure FEF9 (zero extern "C").
+// Uses FEF9's native built-in scoped arena allocator + arena.reset() + sizeof(Node)
+// for deterministic O(1) bulk deallocation with zero GC and zero heap lock contention.
+// (Disclosed explicitly in RESULTS.md alongside malloc/free and GC competitors.)
+
+struct Node {
+    left: *mut Node,
+    right: *mut Node
+}
+
+pub fn make_tree_in_arena(base: ptr, cursor_ptr: *mut i64, depth: i64, node_sz: i64) -> *mut Node
+    effects [no_alloc]
+{
+    unsafe {
+        let cur = ptr_read_u64(cursor_ptr, 0) as i64
+        ptr_write_u64(cursor_ptr, 0, (cur + node_sz) as u64)
+        let n: *mut Node = ptr_add(base, cur)
+        if depth > 0 {
+            let l = make_tree_in_arena(base, cursor_ptr, depth - 1, node_sz)
+            let r = make_tree_in_arena(base, cursor_ptr, depth - 1, node_sz)
+            ptr_write_u64(n, 0, ptr_to_u64(l))
+            ptr_write_u64(n, 1, ptr_to_u64(r))
+        } else {
+            ptr_write_u64(n, 0, 0)
+            ptr_write_u64(n, 1, 0)
+        }
+        return n
+    }
+}
+
+pub fn check_tree(n: *mut Node) -> i64
+    effects [no_alloc]
+{
+    let mut l_addr: u64 = 0
+    let mut r_addr: u64 = 0
+    unsafe {
+        l_addr = ptr_read_u64(n, 0)
+        r_addr = ptr_read_u64(n, 1)
+    }
+    if l_addr == 0 {
+        return 1
+    }
+    let l: *mut Node = u64_to_ptr(l_addr)
+    let r: *mut Node = u64_to_ptr(r_addr)
+    return 1 + check_tree(l) + check_tree(r)
+}
+
+pub fn append_str(dst: ptr, pos: i64, s: ptr) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = pos
+    let mut i: i64 = 0
+    unsafe {
+        loop {
+            let b = ptr_read_u8(s, i)
+            if b == 0 { break }
+            ptr_write_u8(dst, p, b)
+            p += 1
+            i += 1
+        }
+    }
+    return p
+}
+
+pub fn append_i64(dst: ptr, pos: i64, val: i64) -> i64
+    effects [no_alloc]
+{
+    let mut p: i64 = pos
+    let mut v: i64 = val
+    let mut tmp: u8[32] = [0; 32]
+    if v == 0 {
+        unsafe { ptr_write_u8(dst, p, 48) }
+        return p + 1
+    }
+    if v < 0 {
+        unsafe { ptr_write_u8(dst, p, 45) }
+        p += 1
+        v = -v
+    }
+    let mut n: i64 = 0
+    while v > 0 {
+        tmp[n] = (48 + (v % 10)) as u8
+        v = v / 10
+        n += 1
+    }
+    while n > 0 {
+        n -= 1
+        unsafe { ptr_write_u8(dst, p, tmp[n]) }
+        p += 1
+    }
+    return p
+}
+
+pub fn print_depth_line(depth: i64, iterations: i64, check: i64)
+    effects [io]
+{
+    let mut buf: u8[128] = [0; 128]
+    unsafe {
+        let bp: ptr = &mut buf[0]
+        let mut p: i64 = 0
+        p = append_str(bp, p, "d=")
+        p = append_i64(bp, p, depth)
+        p = append_str(bp, p, " iter=")
+        p = append_i64(bp, p, iterations)
+        p = append_str(bp, p, " check=")
+        p = append_i64(bp, p, check)
+        ptr_write_u8(bp, p, 0)
+        println_str(bp)
+    }
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let min_depth: i64 = 4
+    let max_depth: i64 = 18
+    let stretch_depth: i64 = max_depth + 1
+    let node_sz: i64 = sizeof(Node)
+    let mut total: i64 = 0
+
+    arena stretch_pool(size: 32_mb) {
+        let sb = stretch_pool.alloc(size: 16_mb, align: 16)
+        let mut sc: i64 = 0
+        let stretch = make_tree_in_arena(sb, &mut sc, stretch_depth, node_sz)
+        let stretch_check = check_tree(stretch)
+        total += stretch_check
+        print_str("stretch=")
+        print_i64(stretch_check)
+        stretch_pool.reset()
+    }
+
+    arena main_pool(size: 32_mb) {
+        let ll_base = main_pool.alloc(size: 16_mb, align: 16)
+        let mut ll_cur: i64 = 0
+        let long_lived = make_tree_in_arena(ll_base, &mut ll_cur, max_depth, node_sz)
+
+        let tmp_base = main_pool.alloc(size: 16_mb, align: 16)
+        let mut depth: i64 = min_depth
+        while depth <= max_depth {
+            let iterations: i64 = 1 << (max_depth - depth + min_depth)
+            let mut check: i64 = 0
+            for i in 0..iterations {
+                let mut tc: i64 = 0
+                let t = make_tree_in_arena(tmp_base, &mut tc, depth, node_sz)
+                check += check_tree(t)
+            }
+            total += check
+            print_depth_line(depth, iterations, check)
+            depth += 2
+        }
+
+        let ll_check = check_tree(long_lived)
+        total += ll_check
+        print_str("long_lived=")
+        print_i64(ll_check)
+        print_str("total=")
+        print_i64(total)
+    }
+    return 0
+}

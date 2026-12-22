@@ -1,0 +1,9 @@
+// SPEC: 7.1
+// EXPECT: FAIL E1005
+// MODE: managed
+// STAGE2: no
+module conf::e1005
+
+mod does_not_exist_conformance
+
+pub fn f() -> i64 effects [no_alloc] { return 0 }

@@ -1,0 +1,18 @@
+// SPEC: 6.3
+// EXPECT: RUN_TRAP E0602
+// MODE: managed
+// STAGE2: no
+module conf::e0602
+
+pub pure fn bad_post(x: i64) -> i64
+    effects [no_alloc]
+    post(res) { res > 0 }
+{
+    return x - 10
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    return bad_post(5) as i32
+}

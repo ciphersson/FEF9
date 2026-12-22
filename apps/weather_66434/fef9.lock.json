@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "compiler": "fef9c 0.3.0",
+  "packages": {
+    "main.fef9": {
+      "version": "0.1.0",
+      "sha256": "94e79ef8be4ce31facd716f05cf7a35020af2c5f07dfb58aa3d3da987ab8f2e0"
+    }
+  }
+}

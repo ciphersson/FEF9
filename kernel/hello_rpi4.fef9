@@ -1,0 +1,82 @@
+module kernel::hello_rpi4
+
+const UART0_DR: u64 = 0xFE201000
+const UART0_FR: u64 = 0xFE201018
+
+struct BootStatus {
+    magic: u32,
+    checks_passed: u32
+}
+
+static mut SCRATCH: u32[8]
+
+pub fn uart_putc(ch: u8)
+    effects [hw_io]
+{
+    unsafe {
+        while (mmio_read32(UART0_FR) & (1 << 5)) != 0 {
+            nop()
+        }
+        mmio_write32(UART0_DR, ch as u32)
+    }
+}
+
+pub fn uart_puts(s: *u8)
+    effects [hw_io]
+{
+    let mut i: i64 = 0
+    loop {
+        let mut b: u8 = 0
+        unsafe {
+            b = ptr_read_u8(s, i)
+        }
+        if b == 0 {
+            break
+        }
+        if b == '\n' {
+            uart_putc('\r')
+        }
+        uart_putc(b)
+        i += 1
+    }
+}
+
+pub fn run_self_test() -> u32
+    effects [mut_global]
+{
+    let mut sum: u32 = 0
+    for i in 0..8 {
+        SCRATCH[i] = ((i as u32) + 1) * 3
+        sum += SCRATCH[i]
+    }
+    if sum == 108 && (0xF0F0 ^ 0x0F0F) == 0xFFFF {
+        return 1
+    }
+    return 0
+}
+
+@no_mangle
+pub fn kernel_main()
+    effects [hw_io, mut_global]
+{
+    uart_puts("[FEF9-RPI4] Bare-Metal AArch64 Kernel Online!\n")
+
+    let st = BootStatus {
+        magic: 0x46454639,
+        checks_passed: run_self_test()
+    }
+
+    if st.magic == 0x46454639 && st.checks_passed == 1 {
+        uart_puts("[FEF9-RPI4] Struct + Array + Bitwise Check: PASS\n")
+    } else {
+        uart_puts("[FEF9-RPI4] Struct + Array + Bitwise Check: FAIL\n")
+    }
+
+    uart_puts("[FEF9-RPI4] READY\n")
+
+    unsafe {
+        loop {
+            wfe()
+        }
+    }
+}

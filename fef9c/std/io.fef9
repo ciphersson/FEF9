@@ -1,0 +1,41 @@
+module std::io
+
+// FEF9 v0.7.0 Standard Streams (stdout, stderr, stdin).
+
+pub fn write_stdout(s: &str) -> i64
+    effects [io]
+{
+    return io_write_stdout(s.ptr, s.len)
+}
+
+pub fn eprint(s: &str)
+    effects [io]
+{
+    let _ = io_write_stderr(s.ptr, s.len)
+}
+
+pub fn eprintln(s: &str)
+    effects [io]
+{
+    let _ = io_write_stderr(s.ptr, s.len)
+    let _ = io_write_stderr("\n", 1)
+}
+
+pub fn read_stdin_line() -> String
+    effects [alloc, io]
+{
+    let buf = alloc_bytes(1024)
+    let mut out = String::new()
+    let n = io_read_stdin(buf, 1023)
+    if n > 0 {
+        unsafe {
+            for i in 0..n {
+                let b = ptr_read_u8(buf, i)
+                if b == 10 { break }
+                if b != 13 { out.push_byte(b) }
+            }
+        }
+    }
+    free_bytes(buf)
+    return out
+}

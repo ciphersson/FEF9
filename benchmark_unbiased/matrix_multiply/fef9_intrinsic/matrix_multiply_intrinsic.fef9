@@ -1,0 +1,60 @@
+module bench::matrix_multiply_intrinsic
+
+// SEPARATE APPENDIX ONLY (outside the equal-algorithm Tier A table).
+// Calls FEF9's built-in matmul_f64 AVX2/FMA 64x64x64 tiled micro-kernel intrinsic,
+// now defaulting to standard row-major C = A * B (fixed in fef9c v0.5.0).
+
+const N: i64 = 1024
+
+pub pure fn run_intrinsic(a: ptr, b: ptr, c: ptr, n: i64)
+    effects [no_alloc]
+{
+    matmul_f64(a, b, c, n)
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let total: i64 = N * N
+    let bytes: i64 = total * 8
+    let a = alloc_uninit(bytes)
+    let b = alloc_uninit(bytes)
+    let c = alloc_bytes(bytes)
+
+    unsafe {
+        for i in 0..N {
+            let row = i * N
+            for j in 0..N {
+                let av = ((i * 131 + j * 17) % 100) as f64 * 0.01
+                let bv = ((i * 19 + j * 97) % 100) as f64 * 0.01
+                ptr_write_f64(a, row + j, av)
+                ptr_write_f64(b, row + j, bv)
+            }
+        }
+    }
+
+    run_intrinsic(a, b, c, N)
+
+    let mut diag_sum: f64 = 0.0
+    let mut c00: f64 = 0.0
+    let mut clast: f64 = 0.0
+    unsafe {
+        for i in 0..N {
+            diag_sum += ptr_read_f64(c, i * N + i)
+        }
+        c00 = ptr_read_f64(c, 0)
+        clast = ptr_read_f64(c, (N - 1) * N + (N - 1))
+    }
+
+    print_str("diag_sum_scaled=")
+    print_i64((diag_sum * 1000.0) as i64)
+    print_str("c00_scaled=")
+    print_i64((c00 * 1000.0) as i64)
+    print_str("clast_scaled=")
+    print_i64((clast * 1000.0) as i64)
+
+    free_bytes(a)
+    free_bytes(b)
+    free_bytes(c)
+    return 0
+}

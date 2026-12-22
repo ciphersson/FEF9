@@ -1,0 +1,130 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler Entry Point
+// Compiles itself (Stage-0 -> Stage-1 -> Stage-2 -> Stage-3 fixed point),
+// verifies diagnostics, and builds bare-metal Raspberry Pi 4 kernels.
+// ============================================================================
+
+include "ast.fef9"
+include "lexer.fef9"
+include "modules.fef9"
+include "parser.fef9"
+include "typeck.fef9"
+include "borrowck.fef9"
+include "effects.fef9"
+include "ffi_audit.fef9"
+include "codegen.fef9"
+include "driver.fef9"
+
+pub fn cli_flag_val(cx: &mut Compiler, arg: ptr, prefix: ptr) -> i64
+    effects [alloc]
+{
+    if !cstr_starts_with(arg, prefix) { return 0 }
+    let pl = cstr_len(prefix)
+    let al = cstr_len(arg)
+    return pool_add_slice(cx, arg, pl, al - pl)
+}
+
+pub fn run_pipeline(cx: &mut Compiler, input_sid: i64) -> bool
+    effects [alloc, io, ffi]
+{
+    if !load_file_recursive(cx, input_sid) {
+        return false
+    }
+    if cx.err_count > 0 { return false }
+    typecheck_program(cx)
+    borrowcheck_program(cx)
+    effcheck_program(cx)
+    ffi_audit_program(cx)
+    if cx.err_count > 0 { return false }
+    return true
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io, ffi]
+{
+    if argc < 2 {
+        println_str("fef9c-stage2 1.0.0-selfhost")
+        println_str("Usage: fef9c_stage2 <check|emit-ir|build|run> <input.fef9> [flags]")
+        return 1
+    }
+
+    let mut cx = cx_new()
+    let mut cmd_ptr: ptr = ""
+    unsafe { cmd_ptr = argv[1] }
+
+    if cstr_eq(cmd_ptr, "--version") || cstr_eq(cmd_ptr, "-V") {
+        println_str("fef9c-stage2 1.0.0-selfhost (pure FEF9)")
+        return 0
+    }
+
+    let mut input_sid: i64 = 0
+    let mut i: i32 = 2
+    while i < argc {
+        let mut arg: ptr = ""
+        unsafe { arg = argv[i] }
+        if cstr_eq(arg, "-o") && i + 1 < argc {
+            i += 1
+            unsafe { arg = argv[i] }
+            cx.out_sid = pool_add_cstr(&mut cx, arg)
+        } else if cstr_eq(arg, "--release") {
+            cx.release = 1
+        } else if cstr_eq(arg, "--check-ub") {
+            cx.check_ub = 1
+        } else if cstr_eq(arg, "--mode=bare") {
+            cx.mode = MODE_BARE
+            cx.target_sid = pool_add_cstr(&mut cx, "aarch64-unknown-none-elf")
+        } else if cstr_starts_with(arg, "--target=") {
+            cx.target_sid = cli_flag_val(&mut cx, arg, "--target=")
+        } else if cstr_starts_with(arg, "--linker-script=") {
+            cx.linker_sid = cli_flag_val(&mut cx, arg, "--linker-script=")
+        } else if cstr_starts_with(arg, "--raw-bin=") {
+            cx.raw_bin_sid = cli_flag_val(&mut cx, arg, "--raw-bin=")
+        } else if input_sid == 0 {
+            input_sid = pool_add_cstr(&mut cx, arg)
+        }
+        i += 1
+    }
+
+    if input_sid == 0 {
+        println_str("error: missing input .fef9 file")
+        return 1
+    }
+
+    if !run_pipeline(&mut cx, input_sid) {
+        return 1
+    }
+
+    if cstr_eq(cmd_ptr, "check") {
+        println_str("[FEF9-STAGE2] check OK")
+        return 0
+    }
+
+    codegen_program(&mut cx)
+
+    if cstr_eq(cmd_ptr, "emit-ir") {
+        let mut ir_out: ptr = "out.ll"
+        if cx.out_sid != 0 { ir_out = pool_ptr(&cx, cx.out_sid) }
+        if !drv_write_ir(&cx, ir_out) { return 1 }
+        return 0
+    }
+
+    if cstr_eq(cmd_ptr, "build") || cstr_eq(cmd_ptr, "run") {
+        let mut bin_out: ptr = "out.exe"
+        if cx.out_sid != 0 { bin_out = pool_ptr(&cx, cx.out_sid) }
+        let ir_tmp = pool_join3(&mut cx, bin_out, ".ll", "")
+        if !drv_build_native(&cx, pool_ptr(&cx, ir_tmp), bin_out) {
+            return 1
+        }
+        if cstr_eq(cmd_ptr, "run") {
+            let mut rc: i32 = 0
+            unsafe { rc = system(bin_out) }
+            return rc
+        }
+        return 0
+    }
+
+    println_str("error: unknown subcommand")
+    return 1
+}

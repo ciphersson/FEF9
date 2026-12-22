@@ -1,0 +1,12 @@
+// SPEC: 3.4
+// EXPECT: FAIL E0315
+// MODE: managed
+// STAGE2: no
+module conf::e0315
+
+pub fn f(opt: Option<i64>) -> i32
+    effects [no_alloc]
+{
+    let v = opt?
+    return v as i32
+}

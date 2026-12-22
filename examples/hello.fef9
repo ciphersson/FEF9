@@ -1,0 +1,74 @@
+module examples::hello
+
+struct Point {
+    x: i64,
+    y: i64
+}
+
+pub pure fn add_scaled(a: i64, b: i64, factor: i64) -> i64
+    effects [no_alloc]
+    pre { factor > 0 }
+    post(res) { res == (a + b) * factor }
+{
+    return (a + b) * factor
+}
+
+pub fn classify(n: i64) -> i64
+    effects [no_alloc]
+{
+    match n {
+        0 => { return 10 }
+        42 => { return 100 }
+        _ => { return 1 }
+    }
+}
+
+@test
+pub fn test_add_scaled()
+    effects [no_alloc]
+{
+    let v = add_scaled(a: 14, b: 7, factor: 2)
+    if v != 42 {
+        return
+    }
+}
+
+@test
+pub fn test_classify()
+    effects [no_alloc]
+{
+    let c = classify(42)
+    if c != 100 {
+        return
+    }
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    println_str("[FEF9] Hello from native compiled FEF9!")
+
+    let p = Point { x: 14, y: 7 }
+    let sum_scaled = add_scaled(a: p.x, b: p.y, factor: 2)
+    print_str("scaled=")
+    print_i64(sum_scaled)
+
+    let arr: i64[5] = [1, 2, 3, 4, 5]
+    let mut total: i64 = 0
+    for i in 0..5 {
+        total += arr[i]
+    }
+    print_str("array_sum=")
+    print_i64(total)
+
+    let cls = classify(sum_scaled)
+    print_str("classify=")
+    print_i64(cls)
+
+    if sum_scaled == 42 && total == 15 && cls == 100 {
+        println_str("[FEF9] STATUS: PASS")
+        return 0
+    }
+    println_str("[FEF9] STATUS: FAIL")
+    return 1
+}

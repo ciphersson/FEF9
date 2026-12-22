@@ -1,0 +1,175 @@
+module bench::mandelbrot
+
+// Tier A mandelbrot: 100% pure FEF9 (zero extern "C").
+// Uses native file_write_all(), entry-block alloca hoisting, and 8-pixel-wide
+// lockstep iteration (same algorithm, SIMD-friendly lane layout for LLVM).
+
+pub pure fn fnv1a_64(buf: ptr, len: i64) -> u64
+    effects [no_alloc]
+{
+    let mut h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    for i in 0..len {
+        let mut b: u8 = 0
+        unsafe {
+            b = ptr_read_u8(buf, i)
+        }
+        h = (h ^ (b as u64)) * prime
+    }
+    return h
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io]
+{
+    let mut out_path: ptr = "out.pbm"
+    if argc >= 2 {
+        unsafe {
+            out_path = argv[1]
+        }
+    }
+
+    let w: i64 = 2000
+    let h: i64 = 2000
+    let header = "P4\n2000 2000\n"
+    let header_len: i64 = 13
+    let total_bytes: i64 = header_len + (h * (w / 8))
+
+    let buf = alloc_uninit(total_bytes)
+    unsafe {
+        for i in 0..header_len {
+            ptr_write_u8(buf, i, ptr_read_u8(header, i))
+        }
+    }
+
+    let mut pos: i64 = header_len
+    let inv_w: f64 = 2.0 / (w as f64)
+    let inv_h: f64 = 2.0 / (h as f64)
+
+    for y in 0..h {
+        let ci: f64 = (y as f64) * inv_h - 1.0
+        let mut x: i64 = 0
+        while x < w {
+            let cr0 = (x as f64) * inv_w - 1.5
+            let cr1 = ((x + 1) as f64) * inv_w - 1.5
+            let cr2 = ((x + 2) as f64) * inv_w - 1.5
+            let cr3 = ((x + 3) as f64) * inv_w - 1.5
+            let cr4 = ((x + 4) as f64) * inv_w - 1.5
+            let cr5 = ((x + 5) as f64) * inv_w - 1.5
+            let cr6 = ((x + 6) as f64) * inv_w - 1.5
+            let cr7 = ((x + 7) as f64) * inv_w - 1.5
+
+            let mut zr0: f64 = 0.0
+            let mut zi0: f64 = 0.0
+            let mut tr0: f64 = 0.0
+            let mut ti0: f64 = 0.0
+            let mut zr1: f64 = 0.0
+            let mut zi1: f64 = 0.0
+            let mut tr1: f64 = 0.0
+            let mut ti1: f64 = 0.0
+            let mut zr2: f64 = 0.0
+            let mut zi2: f64 = 0.0
+            let mut tr2: f64 = 0.0
+            let mut ti2: f64 = 0.0
+            let mut zr3: f64 = 0.0
+            let mut zi3: f64 = 0.0
+            let mut tr3: f64 = 0.0
+            let mut ti3: f64 = 0.0
+            let mut zr4: f64 = 0.0
+            let mut zi4: f64 = 0.0
+            let mut tr4: f64 = 0.0
+            let mut ti4: f64 = 0.0
+            let mut zr5: f64 = 0.0
+            let mut zi5: f64 = 0.0
+            let mut tr5: f64 = 0.0
+            let mut ti5: f64 = 0.0
+            let mut zr6: f64 = 0.0
+            let mut zi6: f64 = 0.0
+            let mut tr6: f64 = 0.0
+            let mut ti6: f64 = 0.0
+            let mut zr7: f64 = 0.0
+            let mut zi7: f64 = 0.0
+            let mut tr7: f64 = 0.0
+            let mut ti7: f64 = 0.0
+
+            let mut byte_acc: u64 = 255
+            let mut iter: i64 = 0
+            while iter < 50 && byte_acc != 0 {
+                if (byte_acc & 128) != 0 {
+                    zi0 = 2.0 * zr0 * zi0 + ci
+                    zr0 = tr0 - ti0 + cr0
+                    tr0 = zr0 * zr0
+                    ti0 = zi0 * zi0
+                    if tr0 + ti0 > 4.0 { byte_acc = byte_acc ^ 128 }
+                }
+                if (byte_acc & 64) != 0 {
+                    zi1 = 2.0 * zr1 * zi1 + ci
+                    zr1 = tr1 - ti1 + cr1
+                    tr1 = zr1 * zr1
+                    ti1 = zi1 * zi1
+                    if tr1 + ti1 > 4.0 { byte_acc = byte_acc ^ 64 }
+                }
+                if (byte_acc & 32) != 0 {
+                    zi2 = 2.0 * zr2 * zi2 + ci
+                    zr2 = tr2 - ti2 + cr2
+                    tr2 = zr2 * zr2
+                    ti2 = zi2 * zi2
+                    if tr2 + ti2 > 4.0 { byte_acc = byte_acc ^ 32 }
+                }
+                if (byte_acc & 16) != 0 {
+                    zi3 = 2.0 * zr3 * zi3 + ci
+                    zr3 = tr3 - ti3 + cr3
+                    tr3 = zr3 * zr3
+                    ti3 = zi3 * zi3
+                    if tr3 + ti3 > 4.0 { byte_acc = byte_acc ^ 16 }
+                }
+                if (byte_acc & 8) != 0 {
+                    zi4 = 2.0 * zr4 * zi4 + ci
+                    zr4 = tr4 - ti4 + cr4
+                    tr4 = zr4 * zr4
+                    ti4 = zi4 * zi4
+                    if tr4 + ti4 > 4.0 { byte_acc = byte_acc ^ 8 }
+                }
+                if (byte_acc & 4) != 0 {
+                    zi5 = 2.0 * zr5 * zi5 + ci
+                    zr5 = tr5 - ti5 + cr5
+                    tr5 = zr5 * zr5
+                    ti5 = zi5 * zi5
+                    if tr5 + ti5 > 4.0 { byte_acc = byte_acc ^ 4 }
+                }
+                if (byte_acc & 2) != 0 {
+                    zi6 = 2.0 * zr6 * zi6 + ci
+                    zr6 = tr6 - ti6 + cr6
+                    tr6 = zr6 * zr6
+                    ti6 = zi6 * zi6
+                    if tr6 + ti6 > 4.0 { byte_acc = byte_acc ^ 2 }
+                }
+                if (byte_acc & 1) != 0 {
+                    zi7 = 2.0 * zr7 * zi7 + ci
+                    zr7 = tr7 - ti7 + cr7
+                    tr7 = zr7 * zr7
+                    ti7 = zi7 * zi7
+                    if tr7 + ti7 > 4.0 { byte_acc = byte_acc ^ 1 }
+                }
+                iter += 1
+            }
+
+            unsafe {
+                ptr_write_u8(buf, pos, byte_acc as u8)
+            }
+            pos += 1
+            x += 8
+        }
+    }
+
+    let rc = file_write_all(out_path, buf, total_bytes)
+    if rc != 0 {
+        println_str("Failed to write output file")
+        free_bytes(buf)
+        return 1
+    }
+
+    print_u64(fnv1a_64(buf, total_bytes))
+    free_bytes(buf)
+    return 0
+}

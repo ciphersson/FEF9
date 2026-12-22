@@ -1,0 +1,9 @@
+// SPEC: 2.1
+// EXPECT: FAIL E0201
+// MODE: managed
+// STAGE2: yes
+module conf::e0201
+
+pub fn f(
+    return 0
+}

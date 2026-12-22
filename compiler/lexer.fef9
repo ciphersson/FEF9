@@ -1,0 +1,430 @@
+module compiler::selfhost
+
+// ============================================================================
+// FEF9 Stage-2 Self-Hosted Compiler: Lexer
+// Tokenizes FEF9 source buffers with exact (line, col) tracking.
+// ============================================================================
+
+pub pure fn lx_is_alpha(b: u8) -> bool
+    effects [no_alloc]
+{
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95
+}
+
+pub pure fn lx_is_digit(b: u8) -> bool
+    effects [no_alloc]
+{
+    return b >= 48 && b <= 57
+}
+
+pub pure fn lx_is_hex(b: u8) -> bool
+    effects [no_alloc]
+{
+    return (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+pub pure fn lx_hex_val(b: u8) -> i64
+    effects [no_alloc]
+{
+    if b >= 48 && b <= 57 { return (b - 48) as i64 }
+    if b >= 97 && b <= 102 { return (b - 87) as i64 }
+    return (b - 55) as i64
+}
+
+pub pure fn lx_is_alnum(b: u8) -> bool
+    effects [no_alloc]
+{
+    return lx_is_alpha(b) || lx_is_digit(b)
+}
+
+pub fn lx_keyword_kind(src: ptr, start: i64, slen: i64) -> i64
+    effects [no_alloc]
+{
+    if slice_eq_cstr(src, start, slen, "module") { return TK_MODULE }
+    if slice_eq_cstr(src, start, slen, "mod") { return TK_MOD }
+    if slice_eq_cstr(src, start, slen, "use") { return TK_USE }
+    if slice_eq_cstr(src, start, slen, "include") { return TK_INCLUDE }
+    if slice_eq_cstr(src, start, slen, "pub") { return TK_PUB }
+    if slice_eq_cstr(src, start, slen, "pure") { return TK_PURE }
+    if slice_eq_cstr(src, start, slen, "async") { return TK_ASYNC }
+    if slice_eq_cstr(src, start, slen, "fn") { return TK_FN }
+    if slice_eq_cstr(src, start, slen, "extern") { return TK_EXTERN }
+    if slice_eq_cstr(src, start, slen, "struct") { return TK_STRUCT }
+    if slice_eq_cstr(src, start, slen, "enum") { return TK_ENUM }
+    if slice_eq_cstr(src, start, slen, "trait") { return TK_TRAIT }
+    if slice_eq_cstr(src, start, slen, "impl") { return TK_IMPL }
+    if slice_eq_cstr(src, start, slen, "const") { return TK_CONST }
+    if slice_eq_cstr(src, start, slen, "static") { return TK_STATIC }
+    if slice_eq_cstr(src, start, slen, "let") { return TK_LET }
+    if slice_eq_cstr(src, start, slen, "mut") { return TK_MUT }
+    if slice_eq_cstr(src, start, slen, "if") { return TK_IF }
+    if slice_eq_cstr(src, start, slen, "else") { return TK_ELSE }
+    if slice_eq_cstr(src, start, slen, "while") { return TK_WHILE }
+    if slice_eq_cstr(src, start, slen, "for") { return TK_FOR }
+    if slice_eq_cstr(src, start, slen, "in") { return TK_IN }
+    if slice_eq_cstr(src, start, slen, "loop") { return TK_LOOP }
+    if slice_eq_cstr(src, start, slen, "break") { return TK_BREAK }
+    if slice_eq_cstr(src, start, slen, "continue") { return TK_CONTINUE }
+    if slice_eq_cstr(src, start, slen, "return") { return TK_RETURN }
+    if slice_eq_cstr(src, start, slen, "match") { return TK_MATCH }
+    if slice_eq_cstr(src, start, slen, "unsafe") { return TK_UNSAFE }
+    if slice_eq_cstr(src, start, slen, "as") { return TK_AS }
+    if slice_eq_cstr(src, start, slen, "effects") { return TK_EFFECTS }
+    if slice_eq_cstr(src, start, slen, "true") { return TK_TRUE }
+    if slice_eq_cstr(src, start, slen, "false") { return TK_FALSE }
+    if slice_eq_cstr(src, start, slen, "self") { return TK_SELF }
+    return TK_IDENT
+}
+
+pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
+    effects [alloc]
+{
+    cx.toks_len = 0
+    cx.tok_pos = 0
+    let mut pos: i64 = 0
+    let mut line: i64 = 1
+    let mut col: i64 = 1
+
+    while pos < len {
+        let mut b: u8 = 0
+        unsafe { b = ptr_read_u8(src, pos) }
+
+        if b == 32 || b == 9 || b == 13 {
+            pos += 1
+            col += 1
+            continue
+        }
+        if b == 10 {
+            tok_push(cx, TK_NEWLINE, 0, line, col, 0)
+            pos += 1
+            line += 1
+            col = 1
+            continue
+        }
+        // Comments
+        if b == 47 && pos + 1 < len {
+            let mut nxt: u8 = 0
+            unsafe { nxt = ptr_read_u8(src, pos + 1) }
+            if nxt == 47 {
+                pos += 2
+                col += 2
+                while pos < len {
+                    let mut c: u8 = 0
+                    unsafe { c = ptr_read_u8(src, pos) }
+                    if c == 10 { break }
+                    pos += 1
+                    col += 1
+                }
+                continue
+            }
+            if nxt == 42 {
+                pos += 2
+                col += 2
+                let mut depth: i64 = 1
+                while pos < len && depth > 0 {
+                    let mut c: u8 = 0
+                    let mut c2: u8 = 0
+                    unsafe {
+                        c = ptr_read_u8(src, pos)
+                        if pos + 1 < len { c2 = ptr_read_u8(src, pos + 1) }
+                    }
+                    if c == 47 && c2 == 42 {
+                        depth += 1
+                        pos += 2
+                        col += 2
+                    } else if c == 42 && c2 == 47 {
+                        depth -= 1
+                        pos += 2
+                        col += 2
+                    } else if c == 10 {
+                        pos += 1
+                        line += 1
+                        col = 1
+                    } else {
+                        pos += 1
+                        col += 1
+                    }
+                }
+                continue
+            }
+        }
+        // String literal
+        if b == 34 {
+            let sl = line
+            let sc = col
+            pos += 1
+            col += 1
+            let mut tmp_cap: i64 = 64
+            let mut tmp = alloc_bytes(tmp_cap)
+            let mut tmp_len: i64 = 0
+            while pos < len {
+                let mut c: u8 = 0
+                unsafe { c = ptr_read_u8(src, pos) }
+                if c == 34 {
+                    pos += 1
+                    col += 1
+                    break
+                }
+                let mut out_b: u8 = c
+                if c == 92 && pos + 1 < len {
+                    let mut esc: u8 = 0
+                    unsafe { esc = ptr_read_u8(src, pos + 1) }
+                    pos += 2
+                    col += 2
+                    if esc == 110 { out_b = 10 }
+                    else if esc == 114 { out_b = 13 }
+                    else if esc == 116 { out_b = 9 }
+                    else if esc == 48 { out_b = 0 }
+                    else if esc == 92 { out_b = 92 }
+                    else if esc == 34 { out_b = 34 }
+                    else if esc == 39 { out_b = 39 }
+                    else { out_b = esc }
+                } else {
+                    if c == 10 { line += 1; col = 1 } else { col += 1 }
+                    pos += 1
+                }
+                if tmp_len + 2 > tmp_cap {
+                    let ncap = tmp_cap * 2
+                    let nt = alloc_bytes(ncap)
+                    unsafe {
+                        memcpy_bytes(nt, tmp, tmp_len)
+                        free_bytes(tmp)
+                    }
+                    tmp = nt
+                    tmp_cap = ncap
+                }
+                unsafe { ptr_write_u8(tmp, tmp_len, out_b) }
+                tmp_len += 1
+            }
+            let sid = pool_add_slice(cx, tmp, 0, tmp_len)
+            free_bytes(tmp)
+            tok_push(cx, TK_STR, sid, sl, sc, tmp_len)
+            continue
+        }
+        // Char literal or lifetime `'a`
+        if b == 39 {
+            let sl = line
+            let sc = col
+            let mut c1: u8 = 0
+            let mut c2: u8 = 0
+            let mut c3: u8 = 0
+            unsafe {
+                if pos + 1 < len { c1 = ptr_read_u8(src, pos + 1) }
+                if pos + 2 < len { c2 = ptr_read_u8(src, pos + 2) }
+                if pos + 3 < len { c3 = ptr_read_u8(src, pos + 3) }
+            }
+            if c1 == 92 && c3 == 39 {
+                let mut chv: i64 = c2 as i64
+                if c2 == 110 { chv = 10 }
+                else if c2 == 114 { chv = 13 }
+                else if c2 == 116 { chv = 9 }
+                else if c2 == 48 { chv = 0 }
+                else if c2 == 92 { chv = 92 }
+                else if c2 == 39 { chv = 39 }
+                tok_push(cx, TK_CHAR, chv, sl, sc, 0)
+                pos += 4
+                col += 4
+                continue
+            }
+            if c2 == 39 {
+                tok_push(cx, TK_CHAR, c1 as i64, sl, sc, 0)
+                pos += 3
+                col += 3
+                continue
+            }
+            if lx_is_alpha(c1) {
+                let start = pos + 1
+                pos += 1
+                col += 1
+                while pos < len {
+                    let mut cc: u8 = 0
+                    unsafe { cc = ptr_read_u8(src, pos) }
+                    if lx_is_alnum(cc) { pos += 1; col += 1 } else { break }
+                }
+                let sid = pool_add_slice(cx, src, start, pos - start)
+                tok_push(cx, TK_LIFETIME, sid, sl, sc, 0)
+                if cx.has_lifetime_err == 0 {
+                    cx.has_lifetime_err = 1
+                    cx.lifetime_line = sl
+                    cx.lifetime_col = sc
+                }
+                continue
+            }
+            pos += 1
+            col += 1
+            continue
+        }
+        // Numbers
+        if lx_is_digit(b) {
+            let sl = line
+            let sc = col
+            let start = pos
+            let mut nxt: u8 = 0
+            if pos + 1 < len { unsafe { nxt = ptr_read_u8(src, pos + 1) } }
+            if b == 48 && (nxt == 120 || nxt == 88) {
+                pos += 2
+                col += 2
+                let mut val: u64 = 0
+                while pos < len {
+                    let mut c: u8 = 0
+                    unsafe { c = ptr_read_u8(src, pos) }
+                    if lx_is_hex(c) {
+                        val = (val << 4) | (lx_hex_val(c) as u64)
+                        pos += 1
+                        col += 1
+                    } else if c == 95 {
+                        pos += 1
+                        col += 1
+                    } else {
+                        break
+                    }
+                }
+                tok_push(cx, TK_INT, val as i64, sl, sc, 1)
+                continue
+            }
+            if b == 48 && (nxt == 98 || nxt == 66) {
+                pos += 2
+                col += 2
+                let mut val: u64 = 0
+                while pos < len {
+                    let mut c: u8 = 0
+                    unsafe { c = ptr_read_u8(src, pos) }
+                    if c == 48 || c == 49 {
+                        val = (val << 1) | ((c - 48) as u64)
+                        pos += 1
+                        col += 1
+                    } else if c == 95 {
+                        pos += 1
+                        col += 1
+                    } else {
+                        break
+                    }
+                }
+                tok_push(cx, TK_INT, val as i64, sl, sc, 1)
+                continue
+            }
+            let mut is_float = false
+            let mut val: u64 = 0
+            while pos < len {
+                let mut c: u8 = 0
+                unsafe { c = ptr_read_u8(src, pos) }
+                if lx_is_digit(c) {
+                    val = val * 10 + ((c - 48) as u64)
+                    pos += 1
+                    col += 1
+                } else if c == 95 {
+                    pos += 1
+                    col += 1
+                } else {
+                    break
+                }
+            }
+            if pos + 1 < len {
+                let mut dot: u8 = 0
+                let mut after: u8 = 0
+                unsafe {
+                    dot = ptr_read_u8(src, pos)
+                    after = ptr_read_u8(src, pos + 1)
+                }
+                if dot == 46 && lx_is_digit(after) {
+                    is_float = true
+                    pos += 1
+                    col += 1
+                    while pos < len {
+                        let mut c: u8 = 0
+                        unsafe { c = ptr_read_u8(src, pos) }
+                        if lx_is_digit(c) || c == 95 { pos += 1; col += 1 } else { break }
+                    }
+                }
+            }
+            if is_float {
+                let sid = pool_add_slice(cx, src, start, pos - start)
+                tok_push(cx, TK_FLOAT, sid, sl, sc, 0)
+            } else {
+                tok_push(cx, TK_INT, val as i64, sl, sc, 0)
+            }
+            continue
+        }
+        // Identifiers & keywords
+        if lx_is_alpha(b) {
+            let sl = line
+            let sc = col
+            let start = pos
+            while pos < len {
+                let mut c: u8 = 0
+                unsafe { c = ptr_read_u8(src, pos) }
+                if lx_is_alnum(c) { pos += 1; col += 1 } else { break }
+            }
+            let slen = pos - start
+            let kk = lx_keyword_kind(src, start, slen)
+            if kk == TK_IDENT {
+                let sid = pool_add_slice(cx, src, start, slen)
+                tok_push(cx, TK_IDENT, sid, sl, sc, 0)
+            } else {
+                tok_push(cx, kk, 0, sl, sc, 0)
+            }
+            continue
+        }
+        // Operators & punctuation
+        let sl = line
+        let sc = col
+        let mut n1: u8 = 0
+        let mut n2: u8 = 0
+        unsafe {
+            if pos + 1 < len { n1 = ptr_read_u8(src, pos + 1) }
+            if pos + 2 < len { n2 = ptr_read_u8(src, pos + 2) }
+        }
+        if b == 46 && n1 == 46 && n2 == 61 { tok_push(cx, TK_DOTDOTEQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
+        if b == 60 && n1 == 60 && n2 == 61 { tok_push(cx, TK_SHLEQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
+        if b == 62 && n1 == 62 && n2 == 61 { tok_push(cx, TK_SHREQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
+        if b == 58 && n1 == 58 { tok_push(cx, TK_COLONCOLON, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 46 && n1 == 46 { tok_push(cx, TK_DOTDOT, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 45 && n1 == 62 { tok_push(cx, TK_ARROW, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 61 && n1 == 62 { tok_push(cx, TK_FATARROW, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 61 && n1 == 61 { tok_push(cx, TK_EQEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 33 && n1 == 61 { tok_push(cx, TK_BANGEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 60 && n1 == 61 { tok_push(cx, TK_LTEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 62 && n1 == 61 { tok_push(cx, TK_GTEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 38 && n1 == 38 { tok_push(cx, TK_AMPAMP, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 124 && n1 == 124 { tok_push(cx, TK_PIPEPIPE, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 60 && n1 == 60 { tok_push(cx, TK_SHL, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 62 && n1 == 62 { tok_push(cx, TK_SHR, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 43 && n1 == 61 { tok_push(cx, TK_PLUSEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 45 && n1 == 61 { tok_push(cx, TK_MINUSEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 42 && n1 == 61 { tok_push(cx, TK_STAREQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 47 && n1 == 61 { tok_push(cx, TK_SLASHEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 37 && n1 == 61 { tok_push(cx, TK_PERCENTEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 38 && n1 == 61 { tok_push(cx, TK_AMPEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 124 && n1 == 61 { tok_push(cx, TK_PIPEEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+        if b == 94 && n1 == 61 { tok_push(cx, TK_CARETEQ, 0, sl, sc, 0); pos += 2; col += 2; continue }
+
+        if b == 40 { tok_push(cx, TK_LPAREN, 0, sl, sc, 0) }
+        else if b == 41 { tok_push(cx, TK_RPAREN, 0, sl, sc, 0) }
+        else if b == 123 { tok_push(cx, TK_LBRACE, 0, sl, sc, 0) }
+        else if b == 125 { tok_push(cx, TK_RBRACE, 0, sl, sc, 0) }
+        else if b == 91 { tok_push(cx, TK_LBRACKET, 0, sl, sc, 0) }
+        else if b == 93 { tok_push(cx, TK_RBRACKET, 0, sl, sc, 0) }
+        else if b == 44 { tok_push(cx, TK_COMMA, 0, sl, sc, 0) }
+        else if b == 58 { tok_push(cx, TK_COLON, 0, sl, sc, 0) }
+        else if b == 59 { tok_push(cx, TK_SEMI, 0, sl, sc, 0) }
+        else if b == 46 { tok_push(cx, TK_DOT, 0, sl, sc, 0) }
+        else if b == 64 { tok_push(cx, TK_AT, 0, sl, sc, 0) }
+        else if b == 63 { tok_push(cx, TK_QUESTION, 0, sl, sc, 0) }
+        else if b == 43 { tok_push(cx, TK_PLUS, 0, sl, sc, 0) }
+        else if b == 45 { tok_push(cx, TK_MINUS, 0, sl, sc, 0) }
+        else if b == 42 { tok_push(cx, TK_STAR, 0, sl, sc, 0) }
+        else if b == 47 { tok_push(cx, TK_SLASH, 0, sl, sc, 0) }
+        else if b == 37 { tok_push(cx, TK_PERCENT, 0, sl, sc, 0) }
+        else if b == 38 { tok_push(cx, TK_AMP, 0, sl, sc, 0) }
+        else if b == 124 { tok_push(cx, TK_PIPE, 0, sl, sc, 0) }
+        else if b == 94 { tok_push(cx, TK_CARET, 0, sl, sc, 0) }
+        else if b == 126 { tok_push(cx, TK_TILDE, 0, sl, sc, 0) }
+        else if b == 33 { tok_push(cx, TK_BANG, 0, sl, sc, 0) }
+        else if b == 61 { tok_push(cx, TK_EQ, 0, sl, sc, 0) }
+        else if b == 60 { tok_push(cx, TK_LT, 0, sl, sc, 0) }
+        else if b == 62 { tok_push(cx, TK_GT, 0, sl, sc, 0) }
+        pos += 1
+        col += 1
+    }
+    tok_push(cx, TK_EOF, 0, line, col, 0)
+}

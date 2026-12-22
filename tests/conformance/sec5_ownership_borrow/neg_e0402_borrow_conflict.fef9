@@ -1,0 +1,19 @@
+// SPEC: 5.3
+// EXPECT: FAIL E0402
+// MODE: managed
+// STAGE2: yes
+module conf::e0402
+
+pub fn take2(a: &mut i64, b: &i64) -> i64
+    effects [no_alloc]
+{
+    *a += *b
+    return *a
+}
+
+pub fn f() -> i64
+    effects [no_alloc]
+{
+    let mut x: i64 = 5
+    return take2(&mut x, &x)
+}

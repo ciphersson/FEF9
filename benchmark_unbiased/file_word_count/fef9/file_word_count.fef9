@@ -1,0 +1,259 @@
+module bench::file_word_count
+
+// Tier A file_word_count: 100% pure FEF9 (zero extern "C").
+// Uses native file_read_all(), zero-copy open-addressed hash table,
+// ASCII lowercasing, and quicksort.
+
+const TABLE_CAP: i64 = 65536
+const TABLE_MASK: i64 = 65535
+
+pub pure fn words_equal(buf: ptr, s1: i64, l1: i64, s2: i64, l2: i64) -> bool
+    effects [no_alloc]
+{
+    if l1 != l2 {
+        return false
+    }
+    unsafe {
+        for k in 0..l1 {
+            if ptr_read_u8(buf, s1 + k) != ptr_read_u8(buf, s2 + k) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+pub fn table_inc(
+    buf: ptr,
+    slot_start: ptr,
+    slot_len: ptr,
+    slot_count: ptr,
+    slot_hash: ptr,
+    wstart: i64,
+    wlen: i64,
+    hv: u64
+)
+    effects [no_alloc]
+{
+    let mut idx: i64 = (hv & (TABLE_MASK as u64)) as i64
+    unsafe {
+        loop {
+            let cur_len = ptr_read_u64(slot_len, idx) as i64
+            if cur_len == 0 {
+                ptr_write_u64(slot_start, idx, wstart as u64)
+                ptr_write_u64(slot_len, idx, wlen as u64)
+                ptr_write_u64(slot_count, idx, 1)
+                ptr_write_u64(slot_hash, idx, hv)
+                return
+            }
+            let cur_hash = ptr_read_u64(slot_hash, idx)
+            if cur_hash == hv {
+                let cur_start = ptr_read_u64(slot_start, idx) as i64
+                if words_equal(buf, cur_start, cur_len, wstart, wlen) {
+                    let prev_c = ptr_read_u64(slot_count, idx)
+                    ptr_write_u64(slot_count, idx, prev_c + 1)
+                    return
+                }
+            }
+            idx = (idx + 1) & TABLE_MASK
+        }
+    }
+}
+
+pub pure fn entry_less(
+    buf: ptr,
+    slot_start: ptr,
+    slot_len: ptr,
+    slot_count: ptr,
+    a: i64,
+    b: i64
+) -> bool
+    effects [no_alloc]
+{
+    unsafe {
+        let ca = ptr_read_u64(slot_count, a)
+        let cb = ptr_read_u64(slot_count, b)
+        if ca != cb {
+            return ca > cb
+        }
+        let sa = ptr_read_u64(slot_start, a) as i64
+        let la = ptr_read_u64(slot_len, a) as i64
+        let sb = ptr_read_u64(slot_start, b) as i64
+        let lb = ptr_read_u64(slot_len, b) as i64
+        let mut m: i64 = la
+        if lb < m { m = lb }
+        for k in 0..m {
+            let ba = ptr_read_u8(buf, sa + k)
+            let bb = ptr_read_u8(buf, sb + k)
+            if ba != bb {
+                return ba < bb
+            }
+        }
+        return la < lb
+    }
+}
+
+pub fn quicksort_order(
+    buf: ptr,
+    slot_start: ptr,
+    slot_len: ptr,
+    slot_count: ptr,
+    order: ptr,
+    lo: i64,
+    hi: i64
+)
+    effects [no_alloc]
+{
+    if lo >= hi { return }
+    unsafe {
+        let mid = (lo + hi) / 2
+        let pivot = ptr_read_u64(order, mid) as i64
+        let mut i: i64 = lo
+        let mut j: i64 = hi
+        loop {
+            while entry_less(buf, slot_start, slot_len, slot_count, ptr_read_u64(order, i) as i64, pivot) {
+                i += 1
+            }
+            while entry_less(buf, slot_start, slot_len, slot_count, pivot, ptr_read_u64(order, j) as i64) {
+                j -= 1
+            }
+            if i <= j {
+                let ti = ptr_read_u64(order, i)
+                let tj = ptr_read_u64(order, j)
+                ptr_write_u64(order, i, tj)
+                ptr_write_u64(order, j, ti)
+                i += 1
+                j -= 1
+            }
+            if i > j { break }
+        }
+        if lo < j {
+            quicksort_order(buf, slot_start, slot_len, slot_count, order, lo, j)
+        }
+        if i < hi {
+            quicksort_order(buf, slot_start, slot_len, slot_count, order, i, hi)
+        }
+    }
+}
+
+pub fn print_word_count_line(buf: ptr, wstart: i64, wlen: i64, count: u64)
+    effects [io]
+{
+    let mut line: u8[256] = [0; 256]
+    let mut l: i64 = wlen
+    if l > 200 { l = 200 }
+    unsafe {
+        for k in 0..l {
+            line[k] = ptr_read_u8(buf, wstart + k)
+        }
+    }
+    line[l] = 32
+    let mut p: i64 = l + 1
+    let mut digits: u8[32] = [0; 32]
+    let mut v: u64 = count
+    if v == 0 {
+        line[p] = 48
+        p += 1
+    } else {
+        let mut nd: i64 = 0
+        while v > 0 {
+            digits[nd] = (48 + (v % 10)) as u8
+            v = v / 10
+            nd += 1
+        }
+        while nd > 0 {
+            nd -= 1
+            line[p] = digits[nd]
+            p += 1
+        }
+    }
+    line[p] = 0
+    unsafe {
+        let lp: ptr = &mut line[0]
+        println_str(lp)
+    }
+}
+
+pub fn main(argc: i32, argv: *mut ptr) -> i32
+    effects [alloc, io]
+{
+    let mut path: ptr = "word_count_100mb.txt"
+    if argc >= 2 {
+        unsafe { path = argv[1] }
+    }
+
+    let mut actual: i64 = 0
+    let buf = file_read_all(path, &mut actual)
+    if ptr_to_u64(buf) == 0 {
+        println_str("Failed to open input file")
+        return 1
+    }
+
+    let table_bytes: i64 = TABLE_CAP * 8
+    let slot_start = alloc_bytes(table_bytes)
+    let slot_len = alloc_bytes(table_bytes)
+    let slot_count = alloc_bytes(table_bytes)
+    let slot_hash = alloc_bytes(table_bytes)
+
+    let mut wstart: i64 = -1
+    let mut h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+
+    unsafe {
+        for i in 0..actual {
+            let mut c = ptr_read_u8(buf, i)
+            if c >= 65 && c <= 90 {
+                c = c + 32
+                ptr_write_u8(buf, i, c)
+            }
+            if c >= 97 && c <= 122 {
+                if wstart == -1 {
+                    wstart = i
+                    h = 14695981039346656037
+                }
+                h = (h ^ (c as u64)) * prime
+            } else if wstart != -1 {
+                table_inc(buf, slot_start, slot_len, slot_count, slot_hash, wstart, i - wstart, h)
+                wstart = -1
+            }
+        }
+        if wstart != -1 {
+            table_inc(buf, slot_start, slot_len, slot_count, slot_hash, wstart, actual - wstart, h)
+        }
+    }
+
+    let order = alloc_uninit(table_bytes)
+    let mut used: i64 = 0
+    unsafe {
+        for idx in 0..TABLE_CAP {
+            if ptr_read_u64(slot_len, idx) > 0 {
+                ptr_write_u64(order, used, idx as u64)
+                used += 1
+            }
+        }
+    }
+
+    if used > 1 {
+        quicksort_order(buf, slot_start, slot_len, slot_count, order, 0, used - 1)
+    }
+
+    let mut limit: i64 = 100
+    if used < limit { limit = used }
+    unsafe {
+        for i in 0..limit {
+            let idx = ptr_read_u64(order, i) as i64
+            let ws = ptr_read_u64(slot_start, idx) as i64
+            let wl = ptr_read_u64(slot_len, idx) as i64
+            let wc = ptr_read_u64(slot_count, idx)
+            print_word_count_line(buf, ws, wl, wc)
+        }
+    }
+
+    free_bytes(order)
+    free_bytes(slot_hash)
+    free_bytes(slot_count)
+    free_bytes(slot_len)
+    free_bytes(slot_start)
+    free_bytes(buf)
+    return 0
+}

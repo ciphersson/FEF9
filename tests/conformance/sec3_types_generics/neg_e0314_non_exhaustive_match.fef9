@@ -1,0 +1,21 @@
+// SPEC: 3.4
+// EXPECT: FAIL E0314
+// MODE: managed
+// STAGE2: no
+module conf::e0314
+
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+pub fn f(c: Color) -> i64
+    effects [no_alloc]
+{
+    match c {
+        Color::Red => { return 1 }
+        Color::Green => { return 2 }
+    }
+    return 0
+}

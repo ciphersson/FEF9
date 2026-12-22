@@ -1,0 +1,16 @@
+// SPEC: 7.1
+// EXPECT: PASS
+// MODE: managed
+// STAGE2: yes
+module conf::sec7_main
+
+include "pos_include_helper.fef9"
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    if helper_mul(7) == 42 {
+        return 0
+    }
+    return 1
+}
