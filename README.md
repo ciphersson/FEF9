@@ -8,7 +8,7 @@
 
 # FEF9 `v1.0.0`
 
-**Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
+**Experimental programming language derived from a joke prompt to create a language that mixes Fortran & JavaScript with Rust to maek a totally new programming language that is...  Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
 
 *Fortran-class numerical throughput. Rust-class safety with zero manual lifetime annotations. Modern ergonomics. AI-native clarity.*
 
