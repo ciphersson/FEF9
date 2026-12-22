@@ -885,6 +885,11 @@ impl AstMono {
                 self.concrete_fn_sigs.insert(name.clone(), (vec![("p".into(), TypeExpr::Ptr(Box::new(TypeExpr::U8))), ("idx".into(), TypeExpr::I64), ("val".into(), t0.clone())], TypeExpr::Void));
                 Some((name, TypeExpr::Void))
             }
+            "drop_in_place" => {
+                let name = format!("drop_in_place__{}", m0);
+                self.concrete_fn_sigs.insert(name.clone(), (vec![("p".into(), TypeExpr::Ptr(Box::new(TypeExpr::U8)))], TypeExpr::Void));
+                Some((name, TypeExpr::Void))
+            }
             "slice_from_raw" => {
                 let name = format!("slice_from_raw__{}", m0);
                 let sl = TypeExpr::Slice { elem: Box::new(t0.clone()), is_mut: false };
@@ -1314,7 +1319,7 @@ impl AstMono {
                     }
                 }
                 // Low-level generic builtins (`ptr_read::<T>`, `ptr_write::<T>`, `hash_key::<K>`, `eq_key::<K>`, etc.)
-                if matches!(callee.as_str(), "ptr_read" | "ptr_write" | "slice_from_raw" | "hash_key" | "eq_key" | "type_name" | "field_count") {
+                if matches!(callee.as_str(), "ptr_read" | "ptr_write" | "drop_in_place" | "slice_from_raw" | "hash_key" | "eq_key" | "type_name" | "field_count") {
                     let r_targs: Vec<TypeExpr> = type_args.iter().map(|t| self.sub_type(t, tmap, cmap, depth)).collect();
                     if let Some((mname, _)) = self.instantiate_generic_builtin(callee, &r_targs, depth) {
                         let nargs = args.iter().map(|(lbl, a)| (lbl.clone(), self.rewrite_expr(a, tmap, cmap, locals, None, depth))).collect();

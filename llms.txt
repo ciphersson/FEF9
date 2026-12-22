@@ -1,0 +1,34 @@
+# FEF9
+
+> FEF9 (Frank Edward Forrester 9000) is a fast, safe, effect-checked, self-hosted LLVM 20 systems programming language built for maximum runtime speed, bare-metal control, and minimal LLM end-to-end token cost.
+
+Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) before reading any deeper file.
+
+## Primary AI Reference
+- [FEF9 LLM Spec](FEF9_LLM_SPEC.md): Complete prompt-ready mental model: 10 rules, minimal EBNF grammar, effect lattice, stdlib map, compile/lint-verified canonical patterns, diagnostic repair table, and agent verification loop.
+- [LLM Spec Verifier](scripts/verify_llm_spec.py): Automated token budget (`cl100k_base` & `o200k_base`), snippet `check` + `lint`, dash hygiene, and `llms.txt` link verifier.
+
+## Language Specification & Conformance
+- [Formal Spec 1.0](spec/FEF9_SPEC_1.0.md): Normative specification covering lexical grammar, types, generics, effects, ownership, memory/FFI/UB, modules, and the full diagnostic registry.
+- [Conformance Runner](tests/conformance/run_conformance.py): Runs spec conformance tests against both Stage-0 (Rust) and Stage-2 (self-hosted FEF9) compilers.
+- [Security Fix Plan](SECURITY_FIX_PLAN.md): Tracked highest-risk-first security remediation checklist (Phases 1-3 complete).
+
+## Compilers & Examples
+- [Stage-0 Compiler CLI](fef9c/src/main.rs): Rust-based LLVM 20 compiler driver (`check`, `lint`, `test`, `build`, `emit-ir`, `lsp`, package manager).
+- [Stage-2 Self-Hosted Compiler](compiler/main.fef9): Pure-FEF9 compiler entry point (triple-stage bootstrap fixed-point verified).
+- [Hello Example](examples/hello.fef9): Minimal managed example with `@test` blocks.
+- [RPi4 Bare-Metal Kernel](kernel/hello_rpi4.fef9): Bare-metal AArch64 Raspberry Pi 4 UART kernel (`--mode=bare`).
+- [Unbiased Benchmarks](benchmark_unbiased/RESULTS.md): 6-language benchmark methodology and results vs C++, Rust, Fortran, JavaScript, and Python.
+
+## Standard Library Modules
+- [collections.fef9](fef9c/std/collections.fef9): `Box<T>`, `Vec<T>`, `HashMap<K, V>` with deterministic `Drop`.
+- [string.fef9](fef9c/std/string.fef9): Owned UTF-8 `String` with `Drop`.
+- [fs.fef9](fef9c/std/fs.fef9): Streaming `File` I/O, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`.
+- [time.fef9](fef9c/std/time.fef9): `Instant`, `Duration`, `unix_timestamp`, `sleep_ms`.
+- [sync.fef9](fef9c/std/sync.fef9): `AtomicI64`, `AtomicBool`, `MutexI64`, `Channel<T>`.
+- [thread.fef9](fef9c/std/thread.fef9): `spawn`, `JoinHandle`, `sleep_ms`, `yield_now`.
+- [crypto.fef9](fef9c/std/crypto.fef9): Pure-FEF9 SHA-256, HMAC-SHA256, ChaCha20-Poly1305, `ct_eq`.
+- [net.fef9](fef9c/std/net.fef9): Native TCP/UDP/DNS networking primitives.
+- [http.fef9](fef9c/std/http.fef9): Native HTTP client and server helpers.
+- [json.fef9](fef9c/std/json.fef9): Pure-FEF9 JSON parser helpers.
+- [regex.fef9](fef9c/std/regex.fef9): Pure-FEF9 regular expression matcher.

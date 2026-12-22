@@ -20,6 +20,9 @@ impl String {
         let mut c = cap
         if c < 16 { c = 16 }
         let buf = alloc_bytes(c + 1)
+        unsafe {
+            ptr_write_u8(buf, 0, 0)
+        }
         return String { data: buf, len: 0, cap: c }
     }
 

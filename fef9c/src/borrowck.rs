@@ -121,6 +121,7 @@ pub struct BorrowChecker {
     local_arrays: HashSet<String>,
     local_borrows: HashMap<String, String>,
     loop_outer_owned: Vec<HashSet<String>>,
+    fn_ret_types: HashMap<String, TypeExpr>,
     loans: Vec<Loan>,
     scope_depth: usize,
     errors: Vec<BorrowError>,
@@ -145,6 +146,7 @@ impl BorrowChecker {
             local_arrays: HashSet::new(),
             local_borrows: HashMap::new(),
             loop_outer_owned: Vec::new(),
+            fn_ret_types: HashMap::new(),
             loans: Vec::new(),
             scope_depth: 0,
             errors: Vec::new(),
@@ -296,9 +298,30 @@ impl BorrowChecker {
         self.borrow(place, PlaceRange::Slice { start: mid, end: len }, RefMode::Exclusive)
     }
 
+    fn is_owned_struct_ty(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named(sn) => {
+                self.struct_names.contains(sn)
+                    || sn == "String"
+                    || sn.starts_with("Vec__")
+                    || sn.starts_with("HashMap__")
+                    || sn.starts_with("Box__")
+            }
+            TypeExpr::Generic { name, .. } => {
+                self.struct_names.contains(name)
+                    || matches!(name.as_str(), "Vec" | "HashMap" | "Box")
+            }
+            _ => false,
+        }
+    }
+
     pub fn check_program(&mut self, program: &Program) {
         self.struct_names = program.structs.iter().map(|s| s.name.clone()).collect();
         self.static_names = program.statics.iter().map(|s| s.name.clone()).collect();
+        self.fn_ret_types.clear();
+        for f in program.all_functions() {
+            self.fn_ret_types.insert(f.name.clone(), f.ret_type.clone());
+        }
         for f in program.all_functions() {
             self.loans.clear();
             self.moved.clear();
@@ -314,10 +337,8 @@ impl BorrowChecker {
             for (p, ty) in &f.params {
                 self.bind_owned(p);
                 self.param_names.insert(p.clone());
-                if let TypeExpr::Named(sn) = ty {
-                    if self.struct_names.contains(sn) {
-                        self.owned_structs.insert(p.clone());
-                    }
+                if self.is_owned_struct_ty(ty) {
+                    self.owned_structs.insert(p.clone());
                 }
             }
             self.check_block(&f.stmts);
@@ -353,6 +374,15 @@ impl BorrowChecker {
         if let Expr::Ident(n) = expr {
             if self.owned_structs.contains(n) {
                 self.check_not_moved(n);
+                if self.loans.iter().any(|l| places_conflict(&l.place, n)) {
+                    self.errors.push(BorrowError {
+                        code: "E0402",
+                        severity: "error",
+                        stage: "borrowck",
+                        symbol: n.clone(),
+                        message: format!("Cannot move `{}` while actively borrowed", n),
+                    });
+                }
                 self.moved.insert(n.clone(), true);
                 self.maybe_moved.remove(n);
             }
@@ -507,9 +537,22 @@ impl BorrowChecker {
                 Stmt::Let { name, ty, value, .. } => {
                     self.check_expr_borrows(value);
                     let is_struct_val = match (ty, value) {
-                        (Some(TypeExpr::Named(sn)), _) => self.struct_names.contains(sn),
+                        (Some(t), _) => self.is_owned_struct_ty(t),
                         (None, Expr::StructLit { name: sn, .. }) => self.struct_names.contains(sn),
                         (None, Expr::Ident(src)) => self.owned_structs.contains(src),
+                        (None, Expr::Call { callee, .. }) => self
+                            .fn_ret_types
+                            .get(callee)
+                            .map(|rt| self.is_owned_struct_ty(rt))
+                            .unwrap_or_else(|| {
+                                callee.starts_with("String__")
+                                    || callee.starts_with("Vec__")
+                                    || callee.starts_with("HashMap__")
+                                    || callee.starts_with("Box__")
+                            }),
+                        (None, Expr::MethodCall { method, .. }) => {
+                            matches!(method.as_str(), "to_json" | "clone_handle")
+                        }
                         _ => false,
                     };
                     let is_array_val = matches!(
@@ -552,6 +595,26 @@ impl BorrowChecker {
                                     Some(name.clone()),
                                 );
                             }
+                        }
+                    } else if let Expr::MethodCall { receiver, method, .. } = value {
+                        if matches!(method.as_str(), "as_str" | "as_slice" | "as_cstr" | "as_ptr") {
+                            if let Some(place) = borrow_place(receiver) {
+                                let _ = self.borrow_with_holder(
+                                    &place,
+                                    PlaceRange::Whole,
+                                    RefMode::Shared,
+                                    Some(name.clone()),
+                                );
+                            }
+                        }
+                    } else if let Expr::Slice { base, .. } = value {
+                        if let Some(place) = borrow_place(base) {
+                            let _ = self.borrow_with_holder(
+                                &place,
+                                PlaceRange::Whole,
+                                RefMode::Shared,
+                                Some(name.clone()),
+                            );
                         }
                     }
                 }
@@ -748,8 +811,37 @@ impl BorrowChecker {
                 }
                 self.leave_scope();
             }
-            Expr::MethodCall { receiver, args, .. } => {
+            Expr::MethodCall { receiver, method, args } => {
                 self.check_expr_borrows(receiver);
+                if matches!(
+                    method.as_str(),
+                    "push"
+                        | "push_str"
+                        | "push_byte"
+                        | "push_i64"
+                        | "push_bool"
+                        | "reserve"
+                        | "clear"
+                        | "pop"
+                        | "set"
+                        | "insert"
+                        | "remove"
+                        | "grow"
+                        | "drop"
+                ) {
+                    if let Some(place) = borrow_place(receiver) {
+                        if self.loans.iter().any(|l| places_conflict(&l.place, &place)) {
+                            let code = if place_has_dyn_idx(&place) { "E0406" } else { "E0402" };
+                            self.errors.push(BorrowError {
+                                code,
+                                severity: "error",
+                                stage: "borrowck",
+                                symbol: place.clone(),
+                                message: format!("Cannot mutate `{}` while actively borrowed", place),
+                            });
+                        }
+                    }
+                }
                 self.enter_scope();
                 for (_, a) in args {
                     self.check_call_arg_borrow(a);

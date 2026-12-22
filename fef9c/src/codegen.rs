@@ -2176,6 +2176,13 @@ impl LlvmEmitter {
                                     let oob = self.fresh_reg("soob");
                                     writeln!(self.body, "  {} = icmp uge i64 {}, {}", oob, idx_i64, sl).unwrap();
                                     self.emit_ub_trap(&oob, "E0702", "Out-of-bounds slice access");
+                                    if self.mode == CompileMode::Managed {
+                                        self.uses_ub_runtime = true;
+                                        let esz = type_size_bytes(&elem, &self.structs, &self.tagged_enums, 0).max(1);
+                                        let boff = self.fresh_reg("sboff");
+                                        writeln!(self.body, "  {} = mul i64 {}, {}", boff, idx_i64, esz).unwrap();
+                                        writeln!(self.body, "  call void @__fef9_ub_check_live_bounds(ptr {}, i64 {}, i64 {})", sp, boff, esz).unwrap();
+                                    }
                                 }
                                 let gep = self.fresh_reg("selem");
                                 writeln!(
@@ -2197,6 +2204,10 @@ impl LlvmEmitter {
                                     let oob = self.fresh_reg("ssoob");
                                     writeln!(self.body, "  {} = icmp uge i64 {}, {}", oob, idx_i64, sl).unwrap();
                                     self.emit_ub_trap(&oob, "E0702", "Out-of-bounds &str index access");
+                                    if self.mode == CompileMode::Managed {
+                                        self.uses_ub_runtime = true;
+                                        writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 {}, i64 1, i1 false)", sp, idx_i64).unwrap();
+                                    }
                                 }
                                 let gep = self.fresh_reg("sselem");
                                 writeln!(
@@ -2237,6 +2248,13 @@ impl LlvmEmitter {
                                     let oob = self.fresh_reg("soob");
                                     writeln!(self.body, "  {} = icmp uge i64 {}, {}", oob, idx_i64, sl).unwrap();
                                     self.emit_ub_trap(&oob, "E0702", "Out-of-bounds slice access");
+                                    if self.mode == CompileMode::Managed {
+                                        self.uses_ub_runtime = true;
+                                        let esz = type_size_bytes(&elem, &self.structs, &self.tagged_enums, 0).max(1);
+                                        let boff = self.fresh_reg("sboff");
+                                        writeln!(self.body, "  {} = mul i64 {}, {}", boff, idx_i64, esz).unwrap();
+                                        writeln!(self.body, "  call void @__fef9_ub_check_live_bounds(ptr {}, i64 {}, i64 {})", sp, boff, esz).unwrap();
+                                    }
                                 }
                                 let gep = self.fresh_reg("selem");
                                 writeln!(
@@ -2256,6 +2274,10 @@ impl LlvmEmitter {
                                     let oob = self.fresh_reg("ssoob");
                                     writeln!(self.body, "  {} = icmp uge i64 {}, {}", oob, idx_i64, sl).unwrap();
                                     self.emit_ub_trap(&oob, "E0702", "Out-of-bounds &str index access");
+                                    if self.mode == CompileMode::Managed {
+                                        self.uses_ub_runtime = true;
+                                        writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 {}, i64 1, i1 false)", sp, idx_i64).unwrap();
+                                    }
                                 }
                                 let gep = self.fresh_reg("sselem");
                                 writeln!(
@@ -3674,8 +3696,8 @@ impl LlvmEmitter {
                 let len = self.emit_coerce(lr, &lt, &TypeExpr::I64);
                 if self.check_ub && self.mode == CompileMode::Managed {
                     self.uses_ub_runtime = true;
-                    writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 0, i64 {}, i1 false)", sr, len).unwrap();
-                    writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 0, i64 {}, i1 true)", dr, len).unwrap();
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", sr, len).unwrap();
+                    writeln!(self.body, "  call void @__fef9_ub_check_write_slice(ptr {}, i64 {})", dr, len).unwrap();
                 }
                 writeln!(self.body, "  call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)", dr, sr, len).unwrap();
                 return ("0".into(), TypeExpr::Void);
@@ -3686,6 +3708,11 @@ impl LlvmEmitter {
                 let (br, _) = self.emit_expr(&args[1].1);
                 let (lr, lt) = self.emit_expr(&args[2].1);
                 let len = self.emit_coerce(lr, &lt, &TypeExpr::I64);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", ar, len).unwrap();
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", br, len).unwrap();
+                }
                 let d = self.fresh_reg("mcmp");
                 writeln!(self.body, "  {} = call i32 @memcmp(ptr {}, ptr {}, i64 {})", d, ar, br, len).unwrap();
                 return (d, TypeExpr::I32);
@@ -3693,6 +3720,10 @@ impl LlvmEmitter {
             "cstr_len" if self.mode == CompileMode::Managed => {
                 self.uses_strlen = true;
                 let (sr, _) = self.emit_expr(&args[0].1);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 0, i64 1, i1 false)", sr).unwrap();
+                }
                 let d = self.fresh_reg("slen");
                 writeln!(self.body, "  {} = call i64 @strlen(ptr {})", d, sr).unwrap();
                 return (d, TypeExpr::I64);
@@ -3701,6 +3732,10 @@ impl LlvmEmitter {
                 let (pr, _) = self.emit_expr(&args[0].1);
                 let (lr, lt) = self.emit_expr(&args[1].1);
                 let len = self.emit_coerce(lr, &lt, &TypeExpr::I64);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", pr, len).unwrap();
+                }
                 let p0 = self.fresh_reg("ssr0");
                 let p1 = self.fresh_reg("ssr1");
                 writeln!(self.body, "  {} = insertvalue {{ ptr, i64 }} undef, ptr {}, 0", p0, pr).unwrap();
@@ -4286,6 +4321,10 @@ impl LlvmEmitter {
                 self.uses_printf = true;
                 let (fg, _) = self.intern_string("%s");
                 let (sr, _) = self.emit_expr(&args[0].1);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 0, i64 1, i1 false)", sr).unwrap();
+                }
                 writeln!(self.body, "  call i32 (ptr, ...) @printf(ptr {}, ptr {})", fg, sr).unwrap();
                 return ("0".into(), TypeExpr::Void);
             }
@@ -4341,6 +4380,10 @@ impl LlvmEmitter {
                 let sl32 = self.fresh_reg("ssl32");
                 writeln!(self.body, "  {} = extractvalue {{ ptr, i64 }} {}, 0", sp, ss).unwrap();
                 writeln!(self.body, "  {} = extractvalue {{ ptr, i64 }} {}, 1", sl, ss).unwrap();
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", sp, sl).unwrap();
+                }
                 writeln!(self.body, "  {} = trunc i64 {} to i32", sl32, sl).unwrap();
                 writeln!(self.body, "  call i32 (ptr, ...) @printf(ptr {}, i32 {}, ptr {})", fg, sl32, sp).unwrap();
                 return ("0".into(), TypeExpr::Void);
@@ -4348,6 +4391,10 @@ impl LlvmEmitter {
             "println_str" if self.mode == CompileMode::Managed => {
                 self.uses_puts = true;
                 let (sr, _) = self.emit_expr(&args[0].1);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    writeln!(self.body, "  call void @__fef9_ub_check_access(ptr {}, i64 0, i64 1, i1 false)", sr).unwrap();
+                }
                 writeln!(self.body, "  call i32 @puts(ptr {})", sr).unwrap();
                 return ("0".into(), TypeExpr::Void);
             }
@@ -4380,6 +4427,9 @@ impl LlvmEmitter {
                 let (pr, _) = self.emit_expr(&args[0].1);
                 let (ir, it) = self.emit_expr(&args[1].1);
                 let (vr, vt) = self.emit_expr(&args[2].1);
+                if self.is_droppable_ty(&ty) || self.is_droppable_ty(&vt) {
+                    self.mark_moved(&args[2].1);
+                }
                 let off = self.emit_coerce(ir, &it, &TypeExpr::I64);
                 let vc = self.emit_coerce(vr, &vt, &ty);
                 if self.check_ub && self.mode == CompileMode::Managed {
@@ -4394,12 +4444,32 @@ impl LlvmEmitter {
                 return ("0".into(), TypeExpr::Void);
             }
         }
+        if let Some(mty) = callee.strip_prefix("drop_in_place__") {
+            let ty = parse_mangled_type(mty);
+            if let Some((_, a0)) = args.first() {
+                let (pr, _) = self.emit_expr(a0);
+                if self.is_droppable_ty(&ty) {
+                    self.emit_drop_value(&pr, &ty);
+                }
+                return ("0".into(), TypeExpr::Void);
+            }
+        }
         if let Some(mty) = callee.strip_prefix("slice_from_raw__") {
             let elem = parse_mangled_type(mty);
             if args.len() >= 2 {
                 let (pr, _) = self.emit_expr(&args[0].1);
                 let (lr, lt) = self.emit_expr(&args[1].1);
                 let len = self.emit_coerce(lr, &lt, &TypeExpr::I64);
+                if self.check_ub && self.mode == CompileMode::Managed {
+                    self.uses_ub_runtime = true;
+                    let neg = self.fresh_reg("sneg");
+                    writeln!(self.body, "  {} = icmp slt i64 {}, 0", neg, len).unwrap();
+                    self.emit_ub_trap(&neg, "E0702", "Negative slice length");
+                    let esz = type_size_bytes(&elem, &self.structs, &self.tagged_enums, 0).max(1);
+                    let blen = self.fresh_reg("sblen");
+                    writeln!(self.body, "  {} = mul i64 {}, {}", blen, len, esz).unwrap();
+                    writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", pr, blen).unwrap();
+                }
                 let p0 = self.fresh_reg("sfr0");
                 let p1 = self.fresh_reg("sfr1");
                 writeln!(self.body, "  {} = insertvalue {{ ptr, i64 }} undef, ptr {}, 0", p0, pr).unwrap();
@@ -4420,6 +4490,10 @@ impl LlvmEmitter {
                     let hv = self.fresh_reg("shv");
                     writeln!(self.body, "  {} = getelementptr inbounds %struct.String, ptr {}, i32 0, i32 0\n  {} = load ptr, ptr {}", dp, kp, dptr, dp).unwrap();
                     writeln!(self.body, "  {} = getelementptr inbounds %struct.String, ptr {}, i32 0, i32 1\n  {} = load i64, ptr {}", lp, kp, lval, lp).unwrap();
+                    if self.check_ub && self.mode == CompileMode::Managed {
+                        self.uses_ub_runtime = true;
+                        writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", dptr, lval).unwrap();
+                    }
                     writeln!(self.body, "  {} = call i64 @__fef9_fnv1a_bytes(ptr {}, i64 {})", hv, dptr, lval).unwrap();
                     return (hv, TypeExpr::U64);
                 }
@@ -4432,6 +4506,10 @@ impl LlvmEmitter {
                     writeln!(self.body, "  {} = load {{ ptr, i64 }}, ptr {}", sv, kp).unwrap();
                     writeln!(self.body, "  {} = extractvalue {{ ptr, i64 }} {}, 0", dptr, sv).unwrap();
                     writeln!(self.body, "  {} = extractvalue {{ ptr, i64 }} {}, 1", lval, sv).unwrap();
+                    if self.check_ub && self.mode == CompileMode::Managed {
+                        self.uses_ub_runtime = true;
+                        writeln!(self.body, "  call void @__fef9_ub_check_slice(ptr {}, i64 {})", dptr, lval).unwrap();
+                    }
                     writeln!(self.body, "  {} = call i64 @__fef9_fnv1a_bytes(ptr {}, i64 {})", hv, dptr, lval).unwrap();
                     return (hv, TypeExpr::U64);
                 }
@@ -4911,6 +4989,9 @@ impl LlvmEmitter {
                     writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i32 0, i32 1", pay_p, st_llvm, slot).unwrap();
                     for (i, (arg_e, pt)) in tuple_args.iter().zip(pts.iter()).enumerate() {
                         let (vr, vt) = self.emit_expr(arg_e);
+                        if self.is_droppable_ty(pt) || self.is_droppable_ty(&vt) {
+                            self.mark_moved(arg_e);
+                        }
                         let vc = self.emit_coerce(vr, &vt, pt);
                         let fp = self.fresh_reg("enum.fp");
                         writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", fp, pay_llvm, pay_p, i).unwrap();
@@ -4924,6 +5005,9 @@ impl LlvmEmitter {
                     for (fname, fexpr) in struct_fields {
                         if let Some((i, fd)) = pfs.iter().enumerate().find(|(_, f)| f.name == *fname) {
                             let (vr, vt) = self.emit_expr(fexpr);
+                            if self.is_droppable_ty(&fd.ty) || self.is_droppable_ty(&vt) {
+                                self.mark_moved(fexpr);
+                            }
                             let vc = self.emit_coerce(vr, &vt, &fd.ty);
                             let fp = self.fresh_reg("enum.fp");
                             writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i32 0, i32 {}", fp, pay_llvm, pay_p, i).unwrap();
@@ -5252,7 +5336,7 @@ fn needs_monomorph(program: &Program) -> bool {
                     || callee.contains("::")
                     || matches!(
                         callee.as_str(),
-                        "type_name" | "field_count" | "ptr_read" | "ptr_write"
+                        "type_name" | "field_count" | "ptr_read" | "ptr_write" | "drop_in_place"
                             | "slice_from_raw" | "hash_key" | "eq_key"
                             | "Some" | "None" | "Ok" | "Err" | "Ready" | "Pending" | "block_on"
                     )
@@ -5503,10 +5587,10 @@ fn render_ub_runtime_ir() -> String {
     }
     out.push_str(
         r#"
-@__fef9_ub_base = internal global [4096 x i64] zeroinitializer, align 8
-@__fef9_ub_size = internal global [4096 x i64] zeroinitializer, align 8
-@__fef9_ub_state = internal global [4096 x i8] zeroinitializer, align 1
-@__fef9_ub_bitmap = internal global [4096 x ptr] zeroinitializer, align 8
+@__fef9_ub_base = internal global [65536 x i64] zeroinitializer, align 8
+@__fef9_ub_size = internal global [65536 x i64] zeroinitializer, align 8
+@__fef9_ub_state = internal global [65536 x i8] zeroinitializer, align 1
+@__fef9_ub_bitmap = internal global [65536 x ptr] zeroinitializer, align 8
 @__fef9_ub_count = internal global i64 0, align 8
 
 define internal void @__fef9_ub_trap(ptr %msg) noreturn nounwind {
@@ -5542,17 +5626,17 @@ do_memset:
   br label %store_slot
 store_slot:
   %cnt = atomicrmw add ptr @__fef9_ub_count, i64 1 seq_cst, align 8
-  %room = icmp slt i64 %cnt, 4096
+  %room = icmp slt i64 %cnt, 65536
   br i1 %room, label %write_slot, label %ret_p
 write_slot:
   %addr = ptrtoint ptr %p to i64
-  %bp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_base, i64 0, i64 %cnt
+  %bp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %cnt
   store i64 %addr, ptr %bp, align 8
-  %sp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_size, i64 0, i64 %cnt
+  %sp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_size, i64 0, i64 %cnt
   store i64 %size, ptr %sp, align 8
-  %stp = getelementptr inbounds [4096 x i8], ptr @__fef9_ub_state, i64 0, i64 %cnt
+  %stp = getelementptr inbounds [65536 x i8], ptr @__fef9_ub_state, i64 0, i64 %cnt
   store i8 1, ptr %stp, align 1
-  %bmp = getelementptr inbounds [4096 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %cnt
+  %bmp = getelementptr inbounds [65536 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %cnt
   store ptr %bm, ptr %bmp, align 8
   br label %ret_p
 ret_p:
@@ -5567,7 +5651,9 @@ entry:
 init:
   %addr = ptrtoint ptr %p to i64
   %cnt = load i64, ptr @__fef9_ub_count, align 8
-  %start = sub i64 %cnt, 1
+  %cnt_hi = icmp sgt i64 %cnt, 65536
+  %clamped = select i1 %cnt_hi, i64 65536, i64 %cnt
+  %start = sub i64 %clamped, 1
   store i64 %start, ptr %i_slot, align 8
   br label %loop_hdr
 loop_hdr:
@@ -5575,12 +5661,12 @@ loop_hdr:
   %cond = icmp sge i64 %i, 0
   br i1 %cond, label %loop_body, label %done
 loop_body:
-  %bp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
+  %bp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
   %b = load i64, ptr %bp, align 8
   %match = icmp eq i64 %b, %addr
   br i1 %match, label %found, label %step
 found:
-  %stp = getelementptr inbounds [4096 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
+  %stp = getelementptr inbounds [65536 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
   %st = load i8, ptr %stp, align 1
   %is_freed = icmp eq i8 %st, 2
   br i1 %is_freed, label %dfree, label %quarantine
@@ -5589,6 +5675,12 @@ dfree:
   unreachable
 quarantine:
   store i8 2, ptr %stp, align 1
+  %sp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
+  %sz = load i64, ptr %sp, align 8
+  %sz_pos = icmp sgt i64 %sz, 0
+  br i1 %sz_pos, label %poison, label %done
+poison:
+  call void @llvm.memset.p0.i64(ptr %p, i8 -34, i64 %sz, i1 false)
   br label %done
 step:
   %ni = sub i64 %i, 1
@@ -5609,7 +5701,9 @@ fresh_alloc:
 scan_init:
   %addr = ptrtoint ptr %p to i64
   %cnt = load i64, ptr @__fef9_ub_count, align 8
-  %start = sub i64 %cnt, 1
+  %cnt_hi = icmp sgt i64 %cnt, 65536
+  %clamped = select i1 %cnt_hi, i64 65536, i64 %cnt
+  %start = sub i64 %clamped, 1
   store i64 %start, ptr %i_slot, align 8
   br label %loop_hdr
 loop_hdr:
@@ -5617,12 +5711,12 @@ loop_hdr:
   %cond = icmp sge i64 %i, 0
   br i1 %cond, label %loop_body, label %not_found
 loop_body:
-  %bp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
+  %bp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
   %b = load i64, ptr %bp, align 8
   %match = icmp eq i64 %b, %addr
   br i1 %match, label %found, label %step
 found:
-  %stp = getelementptr inbounds [4096 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
+  %stp = getelementptr inbounds [65536 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
   %st = load i8, ptr %stp, align 1
   %is_freed = icmp eq i8 %st, 2
   br i1 %is_freed, label %uaf, label %do_move
@@ -5631,7 +5725,7 @@ uaf:
   unreachable
 do_move:
   %np = call ptr @__fef9_ub_alloc(i64 %new_size, i1 false)
-  %sp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
+  %sp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
   %old_sz = load i64, ptr %sp, align 8
   %lt = icmp slt i64 %old_sz, %new_size
   %cp_n = select i1 %lt, i64 %old_sz, i64 %new_size
@@ -5641,18 +5735,20 @@ do_copy:
   call void @llvm.memcpy.p0.p0.i64(ptr %np, ptr %p, i64 %cp_n, i1 false)
   %new_cnt = load i64, ptr @__fef9_ub_count, align 8
   %nidx = sub i64 %new_cnt, 1
-  %nidx_ok = icmp sge i64 %nidx, 0
+  %nidx_lo = icmp sge i64 %nidx, 0
+  %nidx_hi = icmp slt i64 %nidx, 65536
+  %nidx_ok = and i1 %nidx_lo, %nidx_hi
   br i1 %nidx_ok, label %copy_bm_chk, label %finish_move
 copy_bm_chk:
-  %nbp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_base, i64 0, i64 %nidx
+  %nbp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %nidx
   %nb = load i64, ptr %nbp, align 8
   %naddr = ptrtoint ptr %np to i64
   %nb_match = icmp eq i64 %nb, %naddr
   br i1 %nb_match, label %copy_bm, label %finish_move
 copy_bm:
-  %obmp = getelementptr inbounds [4096 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %i
+  %obmp = getelementptr inbounds [65536 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %i
   %obm = load ptr, ptr %obmp, align 8
-  %nbmp = getelementptr inbounds [4096 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %nidx
+  %nbmp = getelementptr inbounds [65536 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %nidx
   %nbm = load ptr, ptr %nbmp, align 8
   %bms_ok = icmp ne ptr %obm, null
   %nbm_ok = icmp ne ptr %nbm, null
@@ -5663,6 +5759,12 @@ do_bm_copy:
   br label %finish_move
 finish_move:
   store i8 2, ptr %stp, align 1
+  %old_pos = icmp sgt i64 %old_sz, 0
+  br i1 %old_pos, label %poison_old, label %ret_np
+poison_old:
+  call void @llvm.memset.p0.i64(ptr %p, i8 -34, i64 %old_sz, i1 false)
+  br label %ret_np
+ret_np:
   ret ptr %np
 step:
   %ni = sub i64 %i, 1
@@ -5685,7 +5787,9 @@ trap_null:
 init:
   %addr = ptrtoint ptr %base to i64
   %cnt = load i64, ptr @__fef9_ub_count, align 8
-  %start = sub i64 %cnt, 1
+  %cnt_hi = icmp sgt i64 %cnt, 65536
+  %clamped = select i1 %cnt_hi, i64 65536, i64 %cnt
+  %start = sub i64 %clamped, 1
   store i64 %start, ptr %i_slot, align 8
   br label %loop_hdr
 loop_hdr:
@@ -5693,9 +5797,9 @@ loop_hdr:
   %cond = icmp sge i64 %i, 0
   br i1 %cond, label %loop_body, label %done
 loop_body:
-  %bp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
+  %bp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
   %b = load i64, ptr %bp, align 8
-  %sp = getelementptr inbounds [4096 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
+  %sp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
   %sz = load i64, ptr %sp, align 8
   %sz_pos = icmp sgt i64 %sz, 0
   %eff = select i1 %sz_pos, i64 %sz, i64 1
@@ -5705,7 +5809,7 @@ loop_body:
   %in_slot = and i1 %ge_b, %lt_e
   br i1 %in_slot, label %found, label %step
 found:
-  %stp = getelementptr inbounds [4096 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
+  %stp = getelementptr inbounds [65536 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
   %st = load i8, ptr %stp, align 1
   %is_freed = icmp eq i8 %st, 2
   br i1 %is_freed, label %trap_uaf, label %chk_bounds
@@ -5726,7 +5830,7 @@ trap_oob:
   call void @__fef9_ub_trap(ptr @.ub.msg.oob)
   unreachable
 bm_init:
-  %bmp = getelementptr inbounds [4096 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %i
+  %bmp = getelementptr inbounds [65536 x ptr], ptr @__fef9_ub_bitmap, i64 0, i64 %i
   %bm = load ptr, ptr %bmp, align 8
   %bm_null = icmp eq ptr %bm, null
   br i1 %bm_null, label %done, label %bm_start
@@ -5759,6 +5863,105 @@ step:
   %ni = sub i64 %i, 1
   store i64 %ni, ptr %i_slot, align 8
   br label %loop_hdr
+done:
+  ret void
+}
+
+define internal void @__fef9_ub_check_live_bounds(ptr %base, i64 %byte_off, i64 %len) nounwind {
+entry:
+  %i_slot = alloca i64, align 8
+  %is_null = icmp eq ptr %base, null
+  br i1 %is_null, label %trap_null, label %init
+trap_null:
+  call void @__fef9_ub_trap(ptr @.ub.msg.null)
+  unreachable
+init:
+  %addr = ptrtoint ptr %base to i64
+  %cnt = load i64, ptr @__fef9_ub_count, align 8
+  %cnt_hi = icmp sgt i64 %cnt, 65536
+  %clamped = select i1 %cnt_hi, i64 65536, i64 %cnt
+  %start = sub i64 %clamped, 1
+  store i64 %start, ptr %i_slot, align 8
+  br label %loop_hdr
+loop_hdr:
+  %i = load i64, ptr %i_slot, align 8
+  %cond = icmp sge i64 %i, 0
+  br i1 %cond, label %loop_body, label %done
+loop_body:
+  %bp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_base, i64 0, i64 %i
+  %b = load i64, ptr %bp, align 8
+  %sp = getelementptr inbounds [65536 x i64], ptr @__fef9_ub_size, i64 0, i64 %i
+  %sz = load i64, ptr %sp, align 8
+  %sz_pos = icmp sgt i64 %sz, 0
+  %eff = select i1 %sz_pos, i64 %sz, i64 1
+  %bend = add i64 %b, %eff
+  %ge_b = icmp uge i64 %addr, %b
+  %lt_e = icmp ult i64 %addr, %bend
+  %in_slot = and i1 %ge_b, %lt_e
+  br i1 %in_slot, label %found, label %step
+found:
+  %stp = getelementptr inbounds [65536 x i8], ptr @__fef9_ub_state, i64 0, i64 %i
+  %st = load i8, ptr %stp, align 1
+  %is_freed = icmp eq i8 %st, 2
+  br i1 %is_freed, label %trap_uaf, label %chk_bounds
+trap_uaf:
+  call void @__fef9_ub_trap(ptr @.ub.msg.uaf)
+  unreachable
+chk_bounds:
+  %delta = sub i64 %addr, %b
+  %rel = add i64 %delta, %byte_off
+  %end = add i64 %rel, %len
+  %bad_lo = icmp slt i64 %rel, 0
+  %bad_len = icmp slt i64 %len, 0
+  %bad_hi = icmp sgt i64 %end, %sz
+  %oob1 = or i1 %bad_lo, %bad_len
+  %oob = or i1 %oob1, %bad_hi
+  br i1 %oob, label %trap_oob, label %done
+trap_oob:
+  call void @__fef9_ub_trap(ptr @.ub.msg.oob)
+  unreachable
+step:
+  %ni = sub i64 %i, 1
+  store i64 %ni, ptr %i_slot, align 8
+  br label %loop_hdr
+done:
+  ret void
+}
+
+define internal void @__fef9_ub_check_slice(ptr %base, i64 %len) nounwind {
+entry:
+  %neg = icmp slt i64 %len, 0
+  br i1 %neg, label %trap_oob, label %chk_empty
+trap_oob:
+  call void @__fef9_ub_trap(ptr @.ub.msg.oob)
+  unreachable
+chk_empty:
+  %is_null = icmp eq ptr %base, null
+  %is_zero = icmp eq i64 %len, 0
+  %ok_empty = and i1 %is_null, %is_zero
+  br i1 %ok_empty, label %done, label %chk
+chk:
+  call void @__fef9_ub_check_access(ptr %base, i64 0, i64 %len, i1 false)
+  br label %done
+done:
+  ret void
+}
+
+define internal void @__fef9_ub_check_write_slice(ptr %base, i64 %len) nounwind {
+entry:
+  %neg = icmp slt i64 %len, 0
+  br i1 %neg, label %trap_oob, label %chk_empty
+trap_oob:
+  call void @__fef9_ub_trap(ptr @.ub.msg.oob)
+  unreachable
+chk_empty:
+  %is_null = icmp eq ptr %base, null
+  %is_zero = icmp eq i64 %len, 0
+  %ok_empty = and i1 %is_null, %is_zero
+  br i1 %ok_empty, label %done, label %chk
+chk:
+  call void @__fef9_ub_check_access(ptr %base, i64 0, i64 %len, i1 true)
+  br label %done
 done:
   ret void
 }

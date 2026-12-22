@@ -152,7 +152,7 @@ impl Ty {
         if self.compatible(other) {
             return true;
         }
-        // Allow integer width assignment only for compatible integer kinds when needed? No, strict!
+        // Allow integer width assignment only for compatible integer kinds when needed? No  -  strict!
         // Generic Result/Option compatibility
         if matches!(self, Ty::Generic(_)) || matches!(other, Ty::Generic(_)) {
             return true;
@@ -747,16 +747,17 @@ impl TypeChecker {
                         self.err(fn_name, "E0316", format!("Function `{}` is private to module `{}`", callee, def_mod));
                     }
                 }
-                // Accept monomorphized generic builtins (`ptr_read__*`, `ptr_write__*`, `hash_key__*`, `eq_key__*`, `slice_from_raw__*`, `type_name__*`, `field_count__*`)
+                // Accept monomorphized generic builtins (`ptr_read__*`, `ptr_write__*`, `drop_in_place__*`, `hash_key__*`, `eq_key__*`, `slice_from_raw__*`, `type_name__*`, `field_count__*`)
                 if callee.starts_with("ptr_read__")
                     || callee.starts_with("ptr_write__")
+                    || callee.starts_with("drop_in_place__")
                     || callee.starts_with("slice_from_raw__")
                     || callee.starts_with("hash_key__")
                     || callee.starts_with("eq_key__")
                     || callee.starts_with("type_name__")
                     || callee.starts_with("field_count__")
                 {
-                    return if callee.starts_with("ptr_write__") {
+                    return if callee.starts_with("ptr_write__") || callee.starts_with("drop_in_place__") {
                         Ty::Unit
                     } else if callee.starts_with("hash_key__") {
                         Ty::U64

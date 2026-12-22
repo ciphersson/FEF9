@@ -8,12 +8,12 @@ use fef9c::c_abi::{AbiType, CAbiEmitter, ExportedFn, ExternFn};
 use fef9c::codegen::{CompileMode, LlvmEmitter};
 use fef9c::comptime::{ComptimeEvaluator, ComptimeExpr, ComptimeFn, ComptimeStmt, ConstValue};
 use fef9c::debuginfo::{DebugFormat, DebugInfoBuilder};
-use fef9c::diag::render_json_diag;
+use fef9c::diag::{byte_range_to_span, enrich_diagnostics, render_json_diag};
 use fef9c::driver::{BuildConfig, build_native};
 use fef9c::effects::{EffectChecker, load_fef9_toml_ceiling};
 use fef9c::ffi_audit::{Lockfile, audit_program};
 use fef9c::fmt_lint::{FmtExpr, FmtFn, FmtProgram, FmtStmt, Formatter, Linter};
-use fef9c::frontend::parse_file;
+use fef9c::frontend::{parse_file, parse_source};
 use fef9c::modules::build_incremental;
 use fef9c::monomorph::monomorphize_program;
 use fef9c::layout::{FieldType, StructField, StructRepr, compute_struct_layout, emit_llvm_struct, emit_packed_getter};
@@ -34,13 +34,25 @@ fn main() {
     let bare = args.iter().any(|a| a == "--mode=bare");
     let ub_mode_bare = args.iter().any(|a| a == "--ub-mode=bare");
     let release = args.iter().any(|a| a == "--release");
-    let json = args.iter().any(|a| a == "--json");
+    let format_opt = find_flag_value(&args, "--format", "--format=");
+    let json = match format_opt {
+        Some("json") => true,
+        Some("human") => false,
+        Some(other) => {
+            eprintln!("Unknown --format value `{}` (expected `human` or `json`)", other);
+            exit(1);
+        }
+        None => args.iter().any(|a| a == "--json"),
+    };
     let check_ub = args.iter().any(|a| a == "--check-ub") || ub_mode_bare;
     let gui = args.iter().any(|a| a == "--gui");
     let debug_info = args.iter().any(|a| a == "--debug" || a == "-g");
     let locked = args.iter().any(|a| a == "--locked");
     let incremental = args.iter().any(|a| a == "--incremental");
     let effect_inlay_hints = args.iter().any(|a| a == "--effect-inlay-hints");
+    let fmt_check = args.iter().any(|a| a == "--check");
+    let fmt_write = args.iter().any(|a| a == "--write" || a == "-w");
+    let lint_strict = args.iter().any(|a| a == "--strict");
     let mode = if bare { CompileMode::Bare } else { CompileMode::Managed };
 
     let ceiling_override: Option<Vec<String>> = args
@@ -82,8 +94,8 @@ fn main() {
         "doc"         => cmd_pkg_doc(rest),
         "publish"     => cmd_pkg_publish(rest),
         "lock"        => cmd_lock(rest),
-        "fmt"         => cmd_fmt(rest),
-        "lint"        => cmd_lint(rest, json),
+        "fmt"         => cmd_fmt(rest, json, fmt_check, fmt_write),
+        "lint"        => cmd_lint(rest, json, lint_strict),
         "lsp"         => {
             let mut srv = LspServer::new(effect_inlay_hints);
             if let Err(e) = srv.run_stdio() {
@@ -107,8 +119,8 @@ fn main() {
             cmd_reflect();
             cmd_check_ub();
             cmd_debuginfo(mode);
-            cmd_fmt(&[]);
-            cmd_lint(&[], false);
+            cmd_fmt(&[], false, false, false);
+            cmd_lint(&[], false, false);
         }
         _ => print_usage(),
     }
@@ -121,7 +133,7 @@ fn find_positional_file(args: &[String]) -> Option<&str> {
             skip_next = false;
             continue;
         }
-        if a == "-o" || a == "--out" || a == "--linker-script" || a == "--raw-bin" {
+        if a == "-o" || a == "--out" || a == "--linker-script" || a == "--raw-bin" || a == "--format" {
             skip_next = true;
             continue;
         }
@@ -174,8 +186,8 @@ SUBCOMMANDS:
     doc           Generate Markdown API docs in target/doc/
     publish       Publish package to a local registry (--registry=<dir>)
     lock <file>   Generate reproducible SHA-256 lockfile (fef9.lock.json)
-    fmt [file]    Format a .fef9 file (or built-in sample)
-    lint [file]   Lint a .fef9 file with JSON diagnostics (L0101..L0104)
+    fmt [file]    Format a .fef9 file (--check, --write/-w, --format=json)
+    lint [file]   Lint a .fef9 file with JSON diagnostics (L0101..L0108, --strict)
     lsp           Run JSON-RPC 2.0 Language Server over stdio
     simd-matmul   Emit AVX2/FMA SIMD matmul IR to gemm.ll
     c-abi         Emit extern \"C\" import & dllexport header
@@ -200,6 +212,7 @@ OPTIONS:
     --effect-inlay-hints        Emit inferred effect inlay hints in `fef9c lsp`
     -l<LIB>                     Link extra system library (e.g. -luser32 -lgdi32)
     --gui                       Link Windows GUI subsystem (no console window)
+    --format=<human|json>       Output format (alias: --json for --format=json)
     --json                      Emit machine-readable JSON diagnostics"
     );
 }
@@ -314,6 +327,7 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
                 Ok((prog, ws)) => {
                     if json {
                         println!("{}", serde_json::json!({
+                            "schema_version": "1.0",
                             "ok": true, "manifest": manifest.display().to_string(),
                             "packages": ws.packages.len(), "functions": prog.all_functions().len(), "errors": []
                         }));
@@ -322,17 +336,27 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
                     }
                 }
                 Err(errs) => {
+                    let fallback_file = manifest.parent().unwrap_or(Path::new(".")).join("src").join("main.fef9");
+                    let fallback_str = fallback_file.display().to_string();
+                    let src = fs::read_to_string(&fallback_file).unwrap_or_default();
+                    let enriched = enrich_diagnostics(errs, &fallback_str, &src);
                     if json {
-                        println!("{}", serde_json::json!({ "ok": false, "errors": errs }));
+                        println!("{}", serde_json::json!({
+                            "schema_version": "1.0",
+                            "ok": false,
+                            "manifest": manifest.display().to_string(),
+                            "error_count": enriched.len(),
+                            "errors": enriched
+                        }));
                     } else {
-                        eprintln!("[check] FAILED:\n{}", serde_json::to_string_pretty(&errs).unwrap());
+                        eprintln!("[check] FAILED:\n{}", serde_json::to_string_pretty(&enriched).unwrap());
                     }
                     exit(1);
                 }
             }
             return;
         }
-        eprintln!("Usage: fef9c check <file.fef9> [--mode=bare] [--json] [--locked] [--effect-ceiling=...]");
+        eprintln!("Usage: fef9c check <file.fef9> [--mode=bare] [--format=json] [--json] [--locked] [--effect-ceiling=...]");
         exit(1);
     };
     match check_pipeline(Path::new(file), mode, locked, ceiling_override) {
@@ -341,10 +365,12 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
                 println!(
                     "{}",
                     serde_json::json!({
+                        "schema_version": "1.0",
                         "ok": true, "file": file,
                         "functions": prog.all_functions().len(),
                         "structs": prog.structs.len(),
                         "impls": prog.impls.len(),
+                        "error_count": 0,
                         "errors": []
                     })
                 );
@@ -361,13 +387,23 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
             }
         }
         Err(errs) => {
+            let src = fs::read_to_string(file).unwrap_or_default();
+            let enriched = enrich_diagnostics(errs, file, &src);
             if json {
-                println!("{}", serde_json::json!({ "ok": false, "file": file, "errors": errs }));
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "schema_version": "1.0",
+                        "ok": false,
+                        "file": file,
+                        "error_count": enriched.len(),
+                        "errors": enriched
+                    })
+                );
             } else {
-                let src = fs::read_to_string(file).ok();
-                eprintln!("[check] FAILED with {} error(s):", errs.len());
-                for e in &errs {
-                    eprint!("{}", render_json_diag(e, file, src.as_deref()));
+                eprintln!("[check] FAILED with {} error(s):", enriched.len());
+                for e in &enriched {
+                    eprint!("{}", render_json_diag(e, file, Some(&src)));
                 }
             }
             exit(1);
@@ -941,23 +977,126 @@ fn sample_fmt_program() -> FmtProgram {
     }
 }
 
-fn cmd_fmt(args: &[String]) {
-    if let Some(file) = find_positional_file(args) {
-        let (prog, _) = parse_file(Path::new(file)).expect("failed to parse file");
-        println!("{}", Formatter::format_ast(&prog));
-    } else {
+fn cmd_fmt(args: &[String], json: bool, check: bool, write: bool) {
+    let Some(file) = find_positional_file(args) else {
         println!("[fmt]\n{}", Formatter::format_program(&sample_fmt_program()));
+        return;
+    };
+    let raw = match fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({ "schema_version": "1.0", "ok": false, "file": file, "error": e.to_string() }));
+            } else {
+                eprintln!("[fmt] Failed to read `{}`: {}", file, e);
+            }
+            exit(1);
+        }
+    };
+    let (prog, diags) = parse_source(&raw);
+    if let Some(err) = diags.iter().find(|d| d.severity == "error") {
+        if json {
+            let errs = enrich_diagnostics(vec![serde_json::to_value(err).unwrap()], file, &raw);
+            println!("{}", serde_json::json!({ "schema_version": "1.0", "ok": false, "file": file, "errors": errs }));
+        } else {
+            eprintln!("[fmt] Parse error in `{}`: [{}] {}", file, err.code, err.message);
+        }
+        exit(1);
+    }
+    let formatted = Formatter::format_ast(&prog);
+    let raw_lf = raw.replace("\r\n", "\n");
+    let is_formatted = raw_lf == formatted;
+
+    if check {
+        if is_formatted {
+            if json {
+                println!("{}", serde_json::json!({
+                    "schema_version": "1.0", "ok": true, "file": file, "formatted": true, "fix": null
+                }));
+            } else {
+                println!("[fmt] OK: {} is canonically formatted", file);
+            }
+        } else {
+            if json {
+                let span = byte_range_to_span(file, &raw, 0, raw.len());
+                println!("{}", serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": false,
+                    "file": file,
+                    "formatted": false,
+                    "fix": {
+                        "file": file,
+                        "start_byte": 0,
+                        "end_byte": raw.len(),
+                        "line": span.line,
+                        "col": span.col,
+                        "end_line": span.end_line,
+                        "end_col": span.end_col,
+                        "old_text": raw,
+                        "replacement": formatted,
+                        "applicability": "machine-applicable",
+                        "summary": format!("Format `{}` canonically with `fef9c fmt --write`", file)
+                    }
+                }));
+            } else {
+                eprintln!("[fmt] DIFF: {} is not canonically formatted (run `fef9c fmt --write {}`)", file, file);
+            }
+            exit(1);
+        }
+    } else if write {
+        if let Err(e) = fs::write(file, &formatted) {
+            eprintln!("[fmt] Failed to write `{}`: {}", file, e);
+            exit(1);
+        }
+        if json {
+            println!("{}", serde_json::json!({
+                "schema_version": "1.0", "ok": true, "file": file, "changed": !is_formatted
+            }));
+        } else {
+            println!("[fmt] {} {}", if is_formatted { "UNCHANGED:" } else { "FORMATTED:" }, file);
+        }
+    } else {
+        print!("{}", formatted);
     }
 }
 
-fn cmd_lint(args: &[String], _json: bool) {
-    let report = if let Some(file) = find_positional_file(args) {
-        let (prog, _) = parse_file(Path::new(file)).expect("failed to parse file");
-        Linter::lint_ast(&prog)
+fn cmd_lint(args: &[String], json: bool, strict: bool) {
+    let file_opt = find_positional_file(args);
+    let src = file_opt
+        .and_then(|f| fs::read_to_string(f).ok())
+        .unwrap_or_default();
+    let report = if let Some(_file) = file_opt {
+        let (prog, _) = parse_source(&src);
+        Linter::lint_file_full(&prog, &src, strict)
     } else {
-        Linter::lint_program(&sample_fmt_program())
+        let mut r = Linter::lint_program(&sample_fmt_program());
+        if strict {
+            r.ok = r.findings.is_empty();
+        }
+        r
     };
-    println!("[lint]\n{}", serde_json::to_string_pretty(&report).unwrap());
+    if json {
+        let file = file_opt.unwrap_or("<sample>");
+        let raw_findings: Vec<serde_json::Value> = report
+            .findings
+            .iter()
+            .map(|f| serde_json::to_value(f).unwrap())
+            .collect();
+        let enriched = enrich_diagnostics(raw_findings, file, &src);
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema_version": "1.0",
+                "tool": report.tool,
+                "strict": strict,
+                "ok": report.ok,
+                "file": file,
+                "findings": enriched
+            })
+        );
+    } else {
+        println!("[lint]\n{}", serde_json::to_string_pretty(&report).unwrap());
+    }
     if !report.ok {
         exit(1);
     }

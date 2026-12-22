@@ -4009,3 +4009,982 @@ fn conformance_suite_spec_1_0_stage0_and_stage2() {
         assert!(covered.contains(code), "Spec diagnostic code {} missing verification", code);
     }
 }
+
+#[test]
+fn llm_spec_320_token_budget_and_all_snippets_compile_cleanly() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().expect("project root");
+    let script = root.join("scripts").join("verify_llm_spec.py");
+    assert!(script.exists(), "missing {}", script.display());
+
+    let release_bin = manifest_dir.join("target").join("release").join(if cfg!(windows) {
+        "fef9c.exe"
+    } else {
+        "fef9c"
+    });
+    let compiler = if release_bin.exists() {
+        release_bin
+    } else {
+        Path::new(env!("CARGO_BIN_EXE_fef9c")).to_path_buf()
+    };
+
+    let python = if cfg!(windows) && Path::new(r"C:\Python312\python.exe").exists() {
+        r"C:\Python312\python.exe"
+    } else {
+        "python"
+    };
+
+    let out = Command::new(python)
+        .arg(&script)
+        .arg("--compiler")
+        .arg(&compiler)
+        .output()
+        .expect("run verify_llm_spec.py");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "verify_llm_spec.py failed (status={:?})\nstdout:\n{}\nstderr:\n{}",
+        out.status,
+        stdout,
+        stderr
+    );
+    assert!(
+        stdout.contains("PASS:"),
+        "expected PASS summary in stdout, got:\n{}",
+        stdout
+    );
+}
+
+#[test]
+fn check_format_json_321_spans_and_single_turn_self_repair() {
+    use fef9c::diag::apply_json_patch;
+
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_321_self_repair");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let run_check = |path: &Path, extra_args: &[&str]| -> (bool, serde_json::Value) {
+        let out = Command::new(compiler)
+            .arg("check")
+            .arg(path)
+            .args(extra_args)
+            .output()
+            .expect("run fef9c check");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let v: serde_json::Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|e| panic!("invalid JSON stdout ({}):\n{}\nstderr:\n{}", e, stdout, String::from_utf8_lossy(&out.stderr)));
+        (out.status.success(), v)
+    };
+
+    // 1. Clean file with --format=json, --format json, and --json alias
+    let clean = tmp.join("clean.fef9");
+    fs::write(&clean, "pub fn main() -> i32 effects [no_alloc] {\n    return 0\n}\n").unwrap();
+    for flags in [&["--format=json"][..], &["--format", "json"][..], &["--json"][..]] {
+        let (ok, v) = run_check(&clean, flags);
+        assert!(ok && v["ok"] == true && v["schema_version"] == "1.0" && v["errors"].as_array().unwrap().is_empty(), "flags={:?} v={}", flags, v);
+    }
+
+    // 2. 10 real single-turn mechanical self-repair cases (error -> apply errors[0]["fix"] -> ok: true)
+    let repair_cases: &[(&str, &str, bool, &str)] = &[
+        (
+            "E0308",
+            "pub fn main() -> i32 effects [no_alloc] {\n    let x: i64 = 1\n    x = 2\n    return x as i32\n}\n",
+            false,
+            "E0308",
+        ),
+        (
+            "E0401",
+            "pub fn identity<'a>(x: i64) -> i64 effects [no_alloc] {\n    return x\n}\npub fn main() -> i32 effects [no_alloc] {\n    return identity(0) as i32\n}\n",
+            false,
+            "E0401",
+        ),
+        (
+            "E0503",
+            "pub fn noisy() effects [io] {\n    println_str(\"hi\")\n}\npub fn main() -> i32 effects [no_alloc] {\n    noisy()\n    return 0\n}\n",
+            false,
+            "E0503",
+        ),
+        (
+            "E0504",
+            "pub pure fn noisy() -> i32 effects [io] {\n    println_str(\"hi\")\n    return 0\n}\npub fn main() -> i32 effects [io] {\n    return noisy()\n}\n",
+            false,
+            "E0504",
+        ),
+        (
+            "E0505",
+            "use std::thread\npub fn worker(x: i64) -> i64 effects [no_alloc] {\n    return x + 1\n}\npub fn main() -> i32 effects [alloc] {\n    let _h = thread_spawn(worker, 5)\n    return 0\n}\n",
+            false,
+            "E0505",
+        ),
+        (
+            "E0501",
+            "use std::fs\npub fn kernel_main() -> i32 effects [no_alloc] {\n    return 0\n}\n",
+            true,
+            "E0501",
+        ),
+        (
+            "E0901",
+            "extern \"C\" fn puts(s: ptr) -> i32\npub fn main() -> i32 effects [ffi] {\n    puts(\"hi\")\n    return 0\n}\n",
+            false,
+            "E0901",
+        ),
+        (
+            "E0902",
+            "extern \"C\" fn puts(s: ptr) -> i32\npub fn main() -> i32 effects [no_alloc] {\n    unsafe { puts(\"hi\") }\n    return 0\n}\n",
+            false,
+            "E0902",
+        ),
+        (
+            "E0303",
+            "pub fn main() -> i32 effects [alloc] {\n    let h = sha256_hex(\"abc\")\n    if h.len() == 64 { return 0 }\n    return 1\n}\n",
+            false,
+            "E0303",
+        ),
+        (
+            "E0302",
+            "pub fn main() -> i32 effects [no_alloc] {\n    let count: i64 = 0\n    return cont as i32\n}\n",
+            false,
+            "E0302",
+        ),
+    ];
+
+    for (name, src, bare, expected_code) in repair_cases {
+        let fp = tmp.join(format!("repair_{}.fef9", name));
+        fs::write(&fp, src).unwrap();
+        let mut flags = vec!["--format=json"];
+        if *bare {
+            flags.push("--mode=bare");
+        }
+        let (ok, v) = run_check(&fp, &flags);
+        assert!(!ok && v["ok"] == false && v["schema_version"] == "1.0", "{}: expected failure, got {}", name, v);
+        let errs = v["errors"].as_array().expect("errors array");
+        let target = errs
+            .iter()
+            .find(|e| e["code"] == *expected_code)
+            .unwrap_or_else(|| panic!("{}: expected code {}, got {}", name, expected_code, v));
+        assert!(target["span"]["line"].as_u64().unwrap_or(0) >= 1, "{}: missing line span: {}", name, target);
+        assert!(target["span"]["col"].as_u64().unwrap_or(0) >= 1, "{}: missing col span: {}", name, target);
+        let fix = &target["fix"];
+        assert!(fix.is_object(), "{}: expected non-null fix object: {}", name, target);
+        let patched = apply_json_patch(src, fix)
+            .unwrap_or_else(|| panic!("{}: failed to apply patch {} to:\n{}", name, fix, src));
+        fs::write(&fp, &patched).unwrap();
+        let (ok2, v2) = run_check(&fp, &flags);
+        assert!(
+            ok2 && v2["ok"] == true,
+            "{}: single-turn self-repair failed!\nfix: {}\npatched:\n{}\nresult: {}",
+            name,
+            fix,
+            patched,
+            v2
+        );
+    }
+
+    // 3. E0314 non-exhaustive match emits accurate span and concrete placeholder patch
+    let mpath = tmp.join("non_exhaustive.fef9");
+    fs::write(
+        &mpath,
+        "enum Color { Red, Blue, Green }\npub fn name_c(c: Color) -> i64 effects [no_alloc] {\n    match c {\n        Color::Red => { return 1 }\n    }\n    return 0\n}\npub fn main() -> i32 effects [no_alloc] {\n    return 0\n}\n",
+    )
+    .unwrap();
+    let (ok_m, vm) = run_check(&mpath, &["--format=json"]);
+    assert!(!ok_m);
+    let e314 = vm["errors"].as_array().unwrap().iter().find(|e| e["code"] == "E0314").expect("E0314");
+    assert!(e314["span"]["line"].as_u64().unwrap_or(0) >= 2, "E0314 span: {}", e314);
+    assert!(e314["fix"]["replacement"].as_str().unwrap_or("").contains("Color::Blue"), "E0314 fix: {}", e314);
+
+    // 4. `fef9c lint --format=json` emits span + patch for L0102 that clears lint in 1 turn
+    let lpath = tmp.join("lint_l0102.fef9");
+    let lsrc = "pub fn missing_eff() -> i64 {\n    return 1\n}\n";
+    fs::write(&lpath, lsrc).unwrap();
+    let lout = Command::new(compiler).args(["lint", lpath.to_str().unwrap(), "--format=json"]).output().unwrap();
+    assert!(lout.status.success());
+    let lv: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&lout.stdout).trim()).unwrap();
+    let f0 = &lv["findings"][0];
+    assert_eq!(f0["code"], "L0102");
+    assert!(f0["span"]["line"].as_u64().unwrap_or(0) >= 1);
+    let lpatched = apply_json_patch(lsrc, &f0["fix"]).expect("apply L0102 fix");
+    fs::write(&lpath, &lpatched).unwrap();
+    let lout2 = Command::new(compiler).args(["lint", lpath.to_str().unwrap(), "--format=json"]).output().unwrap();
+    let lv2: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&lout2.stdout).trim()).unwrap();
+    assert!(lv2["findings"].as_array().unwrap().is_empty(), "expected 0 lint findings after fix, got {}", lv2);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn canonical_fmt_and_strict_lint_322_idempotent_and_self_repair() {
+    use fef9c::diag::apply_json_patch;
+
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_322_canonical");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Lossless, strictly idempotent formatter round-trip on rich AST
+    let rich_src = r#"module test::canonical_322
+use std::time
+use std::fs
+@packed
+struct Flags { low: u3, mid: u5, high: u8 }
+struct Boxed<T> { val: T }
+enum Op { Add(i64), Neg }
+trait Doubler {
+    fn doubled(&self) -> i64 effects [no_alloc]
+}
+struct Wrap { v: i64 }
+impl Doubler for Wrap {
+    fn doubled(&self) -> i64 effects [no_alloc] {
+        return self.v * 2
+    }
+}
+pub fn pick_max<T: Ord>(a: T, b: T) -> T effects [no_alloc] {
+    if a > b { return a }
+    return b
+}
+pub fn apply_op(base: i64, op: Op) -> i64 effects [no_alloc] {
+    match op {
+        Op::Add(k) => { return base + k }
+        Op::Neg => { return -base }
+    }
+}
+pub fn main() -> i32 effects [time, io, alloc, io] {
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(1)
+    let b = Boxed::<i64> { val: 42 }
+    let w = Wrap { v: 21 }
+    let f = Flags { low: 1, mid: 2, high: 3 }
+    let mut acc: i64 = 0
+    for i in 0..3 { acc += i }
+    let r = apply_op(acc, Op::Add(1))
+    let _ = exists("README.md")
+    let _t = unix_timestamp()
+    if v.len() == 1 && b.val == 42 && w.doubled() == 42 && f.high == 3 && pick_max::<i64>(1, 2) == 2 && r == 4 {
+        return 0
+    }
+    return 1
+}
+"#;
+    let rich_path = tmp.join("rich.fef9");
+    fs::write(&rich_path, rich_src).unwrap();
+
+    // Non-canonical -> fmt --check exits 1 with machine-applicable patch
+    let fc1 = Command::new(compiler)
+        .args(["fmt", rich_path.to_str().unwrap(), "--check", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(!fc1.status.success(), "expected non-canonical diff exit 1");
+    let fv1: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&fc1.stdout).trim()).unwrap();
+    assert_eq!(fv1["ok"], false);
+    assert_eq!(fv1["formatted"], false);
+    let patched = apply_json_patch(rich_src, &fv1["fix"]).expect("apply fmt fix");
+    fs::write(&rich_path, &patched).unwrap();
+
+    // Second check -> strictly idempotent (exit 0, formatted: true)
+    let fc2 = Command::new(compiler)
+        .args(["fmt", rich_path.to_str().unwrap(), "--check", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(fc2.status.success(), "expected fmt idempotent OK, got:\n{}\n{}", String::from_utf8_lossy(&fc2.stdout), patched);
+    let fv2: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&fc2.stdout).trim()).unwrap();
+    assert_eq!(fv2["ok"], true);
+    assert_eq!(fv2["formatted"], true);
+
+    // Formatted output must still type/effect/borrow-check cleanly AND pass lint --strict
+    let chk = Command::new(compiler)
+        .args(["check", rich_path.to_str().unwrap(), "--format=json"])
+        .output()
+        .unwrap();
+    assert!(chk.status.success(), "check failed after fmt:\n{}\n{}", String::from_utf8_lossy(&chk.stdout), patched);
+    let lnt = Command::new(compiler)
+        .args(["lint", rich_path.to_str().unwrap(), "--strict", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(lnt.status.success(), "lint --strict failed after fmt:\n{}\n{}", String::from_utf8_lossy(&lnt.stdout), patched);
+
+    // 2. Canonical zero-entropy lints (L0105-L0108) + --strict + 1-turn mechanical self-repair
+    let lint_cases: &[(&str, &str, &str)] = &[
+        (
+            "L0105_unused",
+            "pub fn main() -> i32 effects [no_alloc] {\n    let unused_val: i64 = 42\n    return 0\n}\n",
+            "L0105",
+        ),
+        (
+            "L0105_unmut",
+            "pub fn main() -> i32 effects [no_alloc] {\n    let mut x: i64 = 5\n    return x as i32\n}\n",
+            "L0105",
+        ),
+        (
+            "L0106_effects",
+            "pub fn main() -> i32 effects [io, alloc, io] {\n    return 0\n}\n",
+            "L0106",
+        ),
+        (
+            "L0107_imports",
+            "use std::time\nuse std::fs\npub fn main() -> i32 effects [alloc, io, time] {\n    let _ = exists(\"a\")\n    let _t = unix_timestamp()\n    return 0\n}\n",
+            "L0107",
+        ),
+        (
+            "L0108_bool_cmp",
+            "pub fn check_flag(flag: bool) -> bool effects [no_alloc] {\n    return flag == true\n}\npub fn main() -> i32 effects [no_alloc] {\n    if check_flag(true) { return 0 }\n    return 1\n}\n",
+            "L0108",
+        ),
+        (
+            "L0108_semicolon",
+            "pub fn main() -> i32 effects [no_alloc] {\n    return 0;\n}\n",
+            "L0108",
+        ),
+    ];
+
+    for (name, src, code) in lint_cases {
+        let fp = tmp.join(format!("{}.fef9", name));
+        fs::write(&fp, src).unwrap();
+        let o1 = Command::new(compiler)
+            .args(["lint", fp.to_str().unwrap(), "--strict", "--format=json"])
+            .output()
+            .unwrap();
+        assert!(!o1.status.success(), "{}: expected --strict failure", name);
+        let v1: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&o1.stdout).trim()).unwrap();
+        let f = v1["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["code"] == *code)
+            .unwrap_or_else(|| panic!("{}: expected {}, got {}", name, code, v1));
+        let fixed = apply_json_patch(src, &f["fix"])
+            .unwrap_or_else(|| panic!("{}: failed to apply fix {}", name, f["fix"]));
+        fs::write(&fp, &fixed).unwrap();
+        let o2 = Command::new(compiler)
+            .args(["lint", fp.to_str().unwrap(), "--strict", "--format=json"])
+            .output()
+            .unwrap();
+        assert!(
+            o2.status.success(),
+            "{}: expected --strict pass after 1-turn fix!\nfix: {}\npatched:\n{}\nout: {}",
+            name,
+            f["fix"],
+            fixed,
+            String::from_utf8_lossy(&o2.stdout)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase1_json_user_roundtrip_no_uaf_debug_release_and_heap_reuse() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase1_json_uaf");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Exact bundled JSON roundtrip example (debug & release, 100 runs each, full stdout + empty stderr + exit 0)
+    let json_src = r#"module test::json_derive
+@json
+struct User {
+    id: i64,
+    name: String,
+    active: bool
+}
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut u = User { id: 7, name: String::from("Ada \"Lovelace\""), active: true }
+    let j = u.to_json()
+    println_str_slice(j.as_str())
+    print_i64(field_count::<User>())
+    let tn = type_name::<User>()
+    println_str_slice(tn)
+    let parsed = User::from_json(j.as_str())
+    match parsed {
+        Ok(u2) => {
+            print_i64(u2.id)
+            println_str_slice(u2.name.as_str())
+            if u2.active { println_str("ACTIVE") }
+        }
+        Err(e) => {
+            print_i64(e as i64)
+            return 1
+        }
+    }
+    return 0
+}
+"#;
+    let json_file = tmp.join("json_user.fef9");
+    let ir_file = tmp.join("json_user.ll");
+    fs::write(&json_file, json_src).unwrap();
+
+    // Verify IR clears %dflag.res on the Ok(res) move before running return drops
+    let ir_out = Command::new(compiler)
+        .args(["emit-ir", json_file.to_str().unwrap(), "-o", ir_file.to_str().unwrap()])
+        .output()
+        .expect("emit-ir");
+    assert!(ir_out.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&ir_out.stderr));
+    let ir = fs::read_to_string(&ir_file).unwrap();
+    let fn_start = ir.find("define %struct.Result__User__i32 @User__from_json(").expect("User__from_json IR");
+    let fn_end = ir[fn_start..].find("\n}\n").map(|x| fn_start + x + 3).unwrap_or(ir.len());
+    let from_json_ir = &ir[fn_start..fn_end];
+    let ok_load_pos = from_json_ir
+        .find("load %struct.User, ptr %res.")
+        .expect("Ok(res) load of res");
+    let after_ok_load = &from_json_ir[ok_load_pos..];
+    let next_ret = after_ok_load.find("ret %struct.Result__User__i32").expect("ret after Ok(res)");
+    let ok_epilogue = &after_ok_load[..next_ret];
+    assert!(
+        ok_epilogue.contains("store i1 0, ptr %dflag.res."),
+        "Ok(res) must clear %dflag.res before return drops! IR:\n{}",
+        ok_epilogue
+    );
+    assert!(
+        ok_epilogue.contains("call void @String__drop(ptr %key."),
+        "key must still be dropped on Ok(res) return! IR:\n{}",
+        ok_epilogue
+    );
+
+    let expected_json = "{\"id\":7,\"name\":\"Ada \\\"Lovelace\\\"\",\"active\":true}\n3\nUser\n7\nAda \"Lovelace\"\nACTIVE\n";
+    for (label, rel) in [("debug", false), ("release", true)] {
+        let exe = tmp.join(format!("json_user_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&json_file);
+        if rel {
+            cmd.arg("--release");
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build json_user");
+        assert!(b.status.success(), "{} build failed: {}", label, String::from_utf8_lossy(&b.stderr));
+
+        for run_idx in 0..100 {
+            let r = Command::new(&exe).output().expect("run json_user");
+            let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+            let stderr = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(0), "{} run {} exit={:?} stderr={}", label, run_idx, r.status.code(), stderr);
+            assert!(stderr.is_empty(), "{} run {} unexpected stderr={}", label, run_idx, stderr);
+            assert_eq!(stdout, expected_json, "{} run {} stdout mismatch", label, run_idx);
+        }
+    }
+
+    // 2. Deterministic heap-reuse clobber test + struct-variant enum move test (debug & release)
+    let clobber_src = r#"module test::json_uaf_clobber
+@json
+struct User {
+    id: i64,
+    name: String,
+    active: bool
+}
+enum Msg {
+    Named { label: String },
+    Empty
+}
+pub fn wrap_named(s: &str) -> Msg
+    effects [alloc]
+{
+    let owned = String::from(s)
+    return Msg::Named { label: owned }
+}
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut u = User { id: 7, name: String::from("Ada \"Lovelace\""), active: true }
+    let j = u.to_json()
+    let parsed = User::from_json(j.as_str())
+    let wrapped = wrap_named("struct_variant_ok")
+    let mut s1 = String::from("CLOBBER_111111")
+    let mut s2 = String::from("CLOBBER_222222")
+    let mut s3 = String::from("CLOBBER_333333")
+    let mut s4 = String::from("CLOBBER_444444")
+    let _ = s1.len() + s2.len() + s3.len() + s4.len()
+    match parsed {
+        Ok(u2) => {
+            println_str_slice(u2.name.as_str())
+        }
+        Err(_) => { return 1 }
+    }
+    match wrapped {
+        Msg::Named { label } => {
+            println_str_slice(label.as_str())
+        }
+        Msg::Empty => { return 2 }
+    }
+    return 0
+}
+"#;
+    let clobber_file = tmp.join("clobber.fef9");
+    fs::write(&clobber_file, clobber_src).unwrap();
+    let expected_clobber = "Ada \"Lovelace\"\nstruct_variant_ok\n";
+    for (label, rel) in [("debug", false), ("release", true)] {
+        let exe = tmp.join(format!("clobber_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&clobber_file);
+        if rel {
+            cmd.arg("--release");
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build clobber");
+        assert!(b.status.success(), "clobber {} build failed: {}", label, String::from_utf8_lossy(&b.stderr));
+
+        let r = Command::new(&exe).output().expect("run clobber");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(r.status.code(), Some(0), "clobber {} exit={:?} stderr={}", label, r.status.code(), stderr);
+        assert!(stderr.is_empty(), "clobber {} stderr={}", label, stderr);
+        assert_eq!(stdout, expected_clobber, "clobber {} stdout mismatch", label);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase2_check_ub_catches_dangling_slices_freed_strings_and_zero_false_positives() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase2_ub");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let trap_cases: &[(&str, &str, &str)] = &[
+        (
+            "dangling_str_println",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let mut s = String::from(\"Ada \\\"Lovelace\\\"\")\n    let d = s.as_str()\n    unsafe { free_bytes(s.data) }\n    s.cap = 0\n    s.data = u64_to_ptr(0)\n    println_str_slice(d)\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "dangling_str_index",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let mut s = String::from(\"Ada\")\n    let d = s.as_str()\n    unsafe { free_bytes(s.data) }\n    s.cap = 0\n    s.data = u64_to_ptr(0)\n    let b = d[0]\n    print_i64(b as i64)\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "str_slice_from_raw_freed",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    unsafe { ptr_write_u8(p, 0, 65); ptr_write_u8(p, 1, 0); free_bytes(p) }\n    let sl = str_slice_from_raw(p, 1)\n    println_str_slice(sl)\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "str_slice_oob_len",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    let sl = str_slice_from_raw(p, 64)\n    println_str_slice(sl)\n    return 0\n}\n",
+            "[UB E0702] Heap out-of-bounds memory access",
+        ),
+        (
+            "str_slice_neg_len",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    let sl = str_slice_from_raw(p, -1)\n    println_str_slice(sl)\n    return 0\n}\n",
+            "[UB E0702] Heap out-of-bounds memory access",
+        ),
+        (
+            "memcmp_freed",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    unsafe { ptr_write_u8(p, 0, 65); free_bytes(p); let _ = memcmp_bytes(p, \"A\", 1) }\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "println_str_freed",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    unsafe { ptr_write_u8(p, 0, 65); ptr_write_u8(p, 1, 0); free_bytes(p) }\n    println_str(p)\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "cstr_len_freed",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(16)\n    unsafe { ptr_write_u8(p, 0, 65); ptr_write_u8(p, 1, 0); free_bytes(p) }\n    let _ = cstr_len(p)\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "dangling_i64_slice_index",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let p = alloc_bytes(32)\n    let sl: &[i64] = slice_from_raw::<i64>(p, 2)\n    unsafe { free_bytes(p) }\n    print_i64(sl[0])\n    return 0\n}\n",
+            "[UB E0701] Heap use-after-free detected",
+        ),
+        (
+            "double_free",
+            "pub fn main() -> i32 effects [alloc] {\n    let p = alloc_bytes(16)\n    unsafe { free_bytes(p); free_bytes(p) }\n    return 0\n}\n",
+            "[UB E0701] Double-free detected",
+        ),
+    ];
+
+    for (name, src, expected_msg) in trap_cases {
+        let f = tmp.join(format!("{}.fef9", name));
+        let exe = tmp.join(format!("{}.exe", name));
+        fs::write(&f, src).unwrap();
+        let b = Command::new(compiler)
+            .args(["build", f.to_str().unwrap(), "--check-ub", "-o", exe.to_str().unwrap()])
+            .output()
+            .expect("build ub case");
+        assert!(b.status.success(), "{}: build failed: {}", name, String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&exe).output().expect("run ub case");
+        let combined = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+        assert_eq!(r.status.code(), Some(102), "{}: expected exit 102, got {:?}\nout={}", name, r.status.code(), combined);
+        assert!(combined.contains(expected_msg), "{}: expected `{}` in `{}`", name, expected_msg, combined);
+    }
+
+    // Zero false positives under --check-ub: Phase 1 JSON roundtrip
+    let json_src = r#"module test::p2_json_clean
+@json
+struct User {
+    id: i64,
+    name: String,
+    active: bool
+}
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut u = User { id: 7, name: String::from("Ada \"Lovelace\""), active: true }
+    let j = u.to_json()
+    println_str_slice(j.as_str())
+    print_i64(field_count::<User>())
+    let tn = type_name::<User>()
+    println_str_slice(tn)
+    let parsed = User::from_json(j.as_str())
+    match parsed {
+        Ok(u2) => {
+            print_i64(u2.id)
+            println_str_slice(u2.name.as_str())
+            if u2.active { println_str("ACTIVE") }
+        }
+        Err(e) => {
+            print_i64(e as i64)
+            return 1
+        }
+    }
+    return 0
+}
+"#;
+    let jf = tmp.join("p2_json_clean.fef9");
+    let jexe = tmp.join("p2_json_clean.exe");
+    let jll = tmp.join("p2_json_clean_rel.ll");
+    fs::write(&jf, json_src).unwrap();
+    assert!(Command::new(compiler).args(["build", jf.to_str().unwrap(), "--check-ub", "-o", jexe.to_str().unwrap()]).status().unwrap().success());
+    let jr = Command::new(&jexe).output().unwrap();
+    assert_eq!(jr.status.code(), Some(0));
+    assert!(jr.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&jr.stdout).replace("\r\n", "\n"),
+        "{\"id\":7,\"name\":\"Ada \\\"Lovelace\\\"\",\"active\":true}\n3\nUser\n7\nAda \"Lovelace\"\nACTIVE\n"
+    );
+
+    // Zero release cost: --release without --check-ub must emit zero @__fef9_ub_ symbols
+    assert!(Command::new(compiler).args(["emit-ir", jf.to_str().unwrap(), "--release", "-o", jll.to_str().unwrap()]).status().unwrap().success());
+    let rel_ir = fs::read_to_string(&jll).unwrap();
+    assert!(!rel_ir.contains("@__fef9_ub_"), "release IR must not contain @__fef9_ub_ symbols");
+
+    // Empty String, cleared String, empty Vec slice under --check-ub
+    let empty_src = r#"module test::p2_empty_clean
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let s0 = String::new()
+    println_str_slice(s0.as_str())
+    let mut s1 = String::from("a")
+    s1.clear()
+    println_str_slice(s1.as_str())
+    let v0: Vec<i64> = Vec::<i64>::new()
+    let sl = v0.as_slice()
+    print_i64(sl.len)
+    return 0
+}
+"#;
+    let ef = tmp.join("p2_empty.fef9");
+    let eexe = tmp.join("p2_empty.exe");
+    fs::write(&ef, empty_src).unwrap();
+    assert!(Command::new(compiler).args(["build", ef.to_str().unwrap(), "--check-ub", "-o", eexe.to_str().unwrap()]).status().unwrap().success());
+    let er = Command::new(&eexe).output().unwrap();
+    assert_eq!(er.status.code(), Some(0), "empty out={}", String::from_utf8_lossy(&er.stdout));
+    assert!(er.stderr.is_empty());
+    assert_eq!(String::from_utf8_lossy(&er.stdout).replace("\r\n", "\n"), "\n\n0\n");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase3_string_vec_hashmap_ownership_stress_and_borrowck() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase3_ownership");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Compile-time borrowck checks (exact E0403 / E0402 / E0404 rejection)
+    let neg_cases: &[(&str, &str, &str)] = &[
+        (
+            "uam_string",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let s = String::from(\"hello\")\n    let _s2 = s\n    println_str_slice(s.as_str())\n    return 0\n}\n",
+            "E0403",
+        ),
+        (
+            "uam_vec",
+            "pub fn main() -> i32 effects [alloc] {\n    let v: Vec<i64> = Vec::<i64>::new()\n    let _v2 = v\n    let _n = v.len()\n    return 0\n}\n",
+            "E0403",
+        ),
+        (
+            "uam_hashmap",
+            "pub fn main() -> i32 effects [alloc] {\n    let m: HashMap<i64, i64> = HashMap::<i64, i64>::new()\n    let _m2 = m\n    let _n = m.len()\n    return 0\n}\n",
+            "E0403",
+        ),
+        (
+            "mutate_string_while_slice_live",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let mut s = String::from(\"hello\")\n    let sl = s.as_str()\n    s.push_str(\"_0123456789_0123456789_0123456789\")\n    println_str_slice(sl)\n    return 0\n}\n",
+            "E0402",
+        ),
+        (
+            "mutate_vec_while_slice_live",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let mut v: Vec<i64> = Vec::<i64>::new()\n    v.push(1)\n    let sl = v.as_slice()\n    v.push(2)\n    print_i64(sl.len)\n    return 0\n}\n",
+            "E0402",
+        ),
+        (
+            "move_string_while_slice_live",
+            "pub fn main() -> i32 effects [alloc, io] {\n    let s = String::from(\"hello\")\n    let sl = s.as_str()\n    let _s2 = s\n    println_str_slice(sl)\n    return 0\n}\n",
+            "E0402",
+        ),
+        (
+            "return_local_as_str",
+            "pub fn bad() -> &str effects [alloc] {\n    let s = String::from(\"local_str\")\n    return s.as_str()\n}\npub fn main() -> i32 effects [alloc, io] {\n    println_str_slice(bad())\n    return 0\n}\n",
+            "E0404",
+        ),
+    ];
+
+    for (name, src, code) in neg_cases {
+        let f = tmp.join(format!("{}.fef9", name));
+        fs::write(&f, src).unwrap();
+        let o = Command::new(compiler)
+            .args(["check", f.to_str().unwrap(), "--format=json"])
+            .output()
+            .expect("check");
+        assert!(!o.status.success(), "{}: expected check failure", name);
+        let v: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).trim()).unwrap();
+        let errs = v["errors"].as_array().expect("errors");
+        assert!(
+            errs.iter().any(|e| e["code"] == *code),
+            "{}: expected {}, got {}",
+            name,
+            code,
+            v
+        );
+    }
+
+    // NLL positive check: slice borrow ends before mutation
+    let nll_file = tmp.join("nll_ok.fef9");
+    fs::write(
+        &nll_file,
+        "pub fn main() -> i32 effects [alloc, io] {\n    let mut s = String::from(\"hi\")\n    let sl = s.as_str()\n    println_str_slice(sl)\n    s.push_str(\"_ok\")\n    println_str_slice(s.as_str())\n    return 0\n}\n",
+    )
+    .unwrap();
+    let nll_chk = Command::new(compiler)
+        .args(["check", nll_file.to_str().unwrap(), "--format=json"])
+        .output()
+        .unwrap();
+    assert!(nll_chk.status.success(), "NLL positive failed: {}", String::from_utf8_lossy(&nll_chk.stdout));
+
+    // 2. Runtime ownership stress test across String, Vec, HashMap, nested collections, structs, returns, clear/reuse, edge lengths 0..64
+    let stress_src = r#"module test::p3_ownership_stress
+
+struct Holder {
+    tag: String,
+    items: Vec<i64>
+}
+
+pub fn make_str_len(n: i64) -> String
+    effects [alloc]
+{
+    let mut s = String::new()
+    let mut i: i64 = 0
+    while i < n {
+        let ch = (65 + (i % 26)) as u8
+        s.push_byte(ch)
+        i += 1
+    }
+    return s
+}
+
+pub fn take_and_return_str(s: String) -> String
+    effects [alloc]
+{
+    let mut out = s
+    out.push_str("!")
+    return out
+}
+
+pub fn make_vec_len(n: i64) -> Vec<i64>
+    effects [alloc]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    let mut i: i64 = 0
+    while i < n {
+        v.push(i * 3 + 1)
+        i += 1
+    }
+    return v
+}
+
+pub fn make_hm_str_i64(n: i64) -> HashMap<String, i64>
+    effects [alloc]
+{
+    let mut hm: HashMap<String, i64> = HashMap::<String, i64>::new()
+    let mut i: i64 = 0
+    while i < n {
+        let mut k = String::from("k_")
+        k.push_i64(i)
+        hm.insert(k, i * 10)
+        i += 1
+    }
+    return hm
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let lens: i64[11] = [0, 1, 5, 6, 7, 14, 15, 16, 31, 32, 64]
+
+    // String stress: edge lengths, clear + reuse, move & return, NLL slice
+    let mut s_ok: i64 = 0
+    for idx in 0..11 {
+        let n = lens[idx]
+        let mut s = make_str_len(n)
+        if s.len() == n { s_ok += 1 }
+        s.clear()
+        if s.len() == 0 { s_ok += 1 }
+        s.push_str("reused")
+        let s2 = take_and_return_str(s)
+        if s2.eq_str("reused!") { s_ok += 1 }
+    }
+    print_str("STR_OK=")
+    print_i64(s_ok)
+
+    // Vec<i64> stress: edge lengths, clear + reuse, pop, slice
+    let mut v_ok: i64 = 0
+    for idx in 0..11 {
+        let n = lens[idx]
+        let mut v = make_vec_len(n)
+        if v.len() == n { v_ok += 1 }
+        let sl = v.as_slice()
+        if sl.len == n { v_ok += 1 }
+        if n > 0 {
+            let last = v.pop().unwrap_or(-1)
+            if last == (n - 1) * 3 + 1 { v_ok += 1 }
+        } else {
+            if v.pop().is_none() { v_ok += 1 }
+        }
+        v.clear()
+        if v.len() == 0 { v_ok += 1 }
+        v.push(99)
+        if v.get(0).unwrap_or(-1) == 99 { v_ok += 1 }
+    }
+    print_str("VEC_OK=")
+    print_i64(v_ok)
+
+    // Nested Vec<String> + clear/reuse + drop
+    let mut vs: Vec<String> = Vec::<String>::new()
+    for i in 0..20 {
+        vs.push(make_str_len(i))
+    }
+    let vs_len_before = vs.len()
+    vs.clear()
+    vs.push(String::from("after_clear"))
+    print_str("NEST_VS=")
+    print_i64(vs_len_before)
+    print_i64(vs.len())
+
+    // Nested Vec<Vec<i64>> + drop
+    let mut vv: Vec<Vec<i64>> = Vec::<Vec<i64>>::new()
+    for i in 0..10 {
+        vv.push(make_vec_len(i))
+    }
+    print_str("NEST_VV=")
+    print_i64(vv.len())
+
+    // Struct holding owned String + Vec<i64>
+    let h = Holder { tag: make_str_len(16), items: make_vec_len(7) }
+    print_str("HOLDER=")
+    print_i64(h.tag.len() + h.items.len())
+
+    // HashMap<String, i64>: repeated gets (Bug 1 regression!), resize boundaries, overwrite, remove, tombstone saturation, clear + reuse
+    let mut hm = make_hm_str_i64(64)
+    let g1 = hm.get(String::from("k_0")).unwrap_or(-1)
+    let g2 = hm.get(String::from("k_0")).unwrap_or(-1)
+    let g3 = hm.get(String::from("k_63")).unwrap_or(-1)
+    hm.insert(String::from("k_7"), 777)
+    let g4 = hm.get(String::from("k_7")).unwrap_or(-1)
+    print_str("HM_STR_I64=")
+    print_i64(hm.len())
+    print_i64(g1)
+    print_i64(g2)
+    print_i64(g3)
+    print_i64(g4)
+
+    // Tombstone saturation: 32 insert/remove cycles (would infinite-loop before Phase 3 fix)
+    let mut ht: HashMap<String, i64> = HashMap::<String, i64>::new()
+    let mut rm_sum: i64 = 0
+    for i in 0..32 {
+        let mut k = String::from("t_")
+        k.push_i64(i)
+        let mut k2 = String::from("t_")
+        k2.push_i64(i)
+        ht.insert(k, i + 1)
+        rm_sum += ht.remove(k2).unwrap_or(0)
+    }
+    ht.clear()
+    ht.insert(String::from("fresh"), 42)
+    print_str("HM_TOMB=")
+    print_i64(rm_sum)
+    print_i64(ht.get(String::from("fresh")).unwrap_or(-1))
+
+    // HashMap<String, String> overwrite + repeated get + clear + reuse
+    let mut hss: HashMap<String, String> = HashMap::<String, String>::new()
+    hss.insert(String::from("a"), String::from("first"))
+    hss.insert(String::from("a"), String::from("second"))
+    hss.insert(String::from("b"), String::from("beta"))
+    let _ = hss.get(String::from("b"))
+    hss.clear()
+    hss.insert(String::from("c"), String::from("after"))
+    print_str("HM_SS=")
+    print_i64(hss.len())
+
+    // HashMap<i64, Vec<i64>> nested owned value drop
+    let mut hmv: HashMap<i64, Vec<i64>> = HashMap::<i64, Vec<i64>>::new()
+    for i in 0..16 {
+        hmv.insert(i, make_vec_len(i))
+    }
+    hmv.clear()
+    hmv.insert(99, make_vec_len(5))
+    print_str("HM_VEC=")
+    print_i64(hmv.len())
+
+    // Box<String> nested drop
+    let bs: Box<String> = Box::<String>::new(String::from("boxed_ok"))
+    let _ = bs.as_ptr()
+    println_str("DONE")
+    return 0
+}
+"#;
+
+    let sf = tmp.join("p3_stress.fef9");
+    fs::write(&sf, stress_src).unwrap();
+    let expected = concat!(
+        "STR_OK=33\n",
+        "VEC_OK=55\n",
+        "NEST_VS=20\n1\n",
+        "NEST_VV=10\n",
+        "HOLDER=23\n",
+        "HM_STR_I64=64\n0\n0\n630\n777\n",
+        "HM_TOMB=528\n42\n",
+        "HM_SS=1\n",
+        "HM_VEC=1\n",
+        "DONE\n"
+    );
+
+    for (label, extra) in [
+        ("ub", vec!["--check-ub"]),
+        ("debug", vec![]),
+        ("release", vec!["--release"]),
+    ] {
+        let exe = tmp.join(format!("p3_stress_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&sf);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build stress");
+        assert!(b.status.success(), "{} build failed:\n{}\n{}", label, String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
+
+        let r = Command::new(&exe).output().expect("run stress");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(r.status.code(), Some(0), "{} exit={:?}\nstdout={}\nstderr={}", label, r.status.code(), stdout, stderr);
+        assert!(stderr.is_empty(), "{} stderr={}", label, stderr);
+        assert_eq!(stdout, expected, "{} stdout mismatch", label);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

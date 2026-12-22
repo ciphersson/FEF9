@@ -50,6 +50,7 @@ impl<T> Drop for Box<T> {
     {
         if ptr_to_u64(self.raw) != 0 {
             unsafe {
+                drop_in_place::<T>(self.raw)
                 free_bytes(self.raw)
             }
             self.raw = u64_to_ptr(0)
@@ -95,6 +96,16 @@ impl<T> Vec<T> {
     pub fn clear(&mut self)
         effects [no_alloc]
     {
+        if self.len > 0 && self.cap > 0 {
+            let esz = sizeof(T)
+            let mut i: i64 = 0
+            while i < self.len {
+                unsafe {
+                    drop_in_place::<T>(ptr_add(self.data, i * esz))
+                }
+                i += 1
+            }
+        }
         self.len = 0
     }
 
@@ -177,6 +188,7 @@ impl<T> Drop for Vec<T> {
         effects [alloc]
     {
         if self.cap > 0 {
+            self.clear()
             unsafe {
                 free_bytes(self.data)
             }
@@ -215,6 +227,31 @@ impl<K, V> HashMap<K, V> {
         return self.len
     }
 
+    pub fn clear(&mut self)
+        effects [no_alloc]
+    {
+        if self.cap > 0 {
+            let ksz = sizeof(K)
+            let vsz = sizeof(V)
+            let mut i: i64 = 0
+            while i < self.cap {
+                let mut st: u8 = 0
+                unsafe { st = ptr_read_u8(self.states, i) }
+                if st == 1 {
+                    unsafe {
+                        drop_in_place::<K>(ptr_add(self.keys, i * ksz))
+                        drop_in_place::<V>(ptr_add(self.vals, i * vsz))
+                    }
+                }
+                if st != 0 {
+                    unsafe { ptr_write_u8(self.states, i, 0) }
+                }
+                i += 1
+            }
+        }
+        self.len = 0
+    }
+
     pub fn grow(&mut self, new_cap: i64)
         effects [alloc]
     {
@@ -235,19 +272,21 @@ impl<K, V> HashMap<K, V> {
             unsafe { st = ptr_read_u8(old_states, i) }
             if st == 1 {
                 unsafe {
-                    let mut k: K = ptr_read::<K>(old_keys, i)
-                    let mut v: V = ptr_read::<V>(old_vals, i)
-                    let h = hash_key::<K>(&k)
+                    let kp = ptr_add(old_keys, i * ksz)
+                    let vp = ptr_add(old_vals, i * vsz)
+                    let h = hash_key::<K>(kp)
                     let mut slot = (h & mask) as i64
-                    loop {
+                    let mut probes: i64 = 0
+                    while probes < new_cap {
                         let nst = ptr_read_u8(new_states, slot)
                         if nst == 0 {
                             ptr_write_u8(new_states, slot, 1)
-                            ptr_write::<K>(new_keys, slot, k)
-                            ptr_write::<V>(new_vals, slot, v)
+                            memcpy_bytes(ptr_add(new_keys, slot * ksz), kp, ksz)
+                            memcpy_bytes(ptr_add(new_vals, slot * vsz), vp, vsz)
                             break
                         }
                         slot = ((slot + 1) as u64 & mask) as i64
+                        probes += 1
                     }
                 }
             }
@@ -274,38 +313,57 @@ impl<K, V> HashMap<K, V> {
         } else if (self.len + 1) * 10 >= self.cap * 7 {
             self.grow(self.cap * 2)
         }
-        let mask = (self.cap - 1) as u64
-        let h = hash_key::<K>(&key)
-        let mut slot = (h & mask) as i64
-        let mut first_tomb: i64 = -1
-        loop {
-            let mut st: u8 = 0
-            unsafe { st = ptr_read_u8(self.states, slot) }
-            if st == 0 {
-                let mut target: i64 = slot
-                if first_tomb >= 0 {
-                    target = first_tomb
+        let ksz = sizeof(K)
+        let vsz = sizeof(V)
+        let mut attempt: i64 = 0
+        while attempt < 2 {
+            let mask = (self.cap - 1) as u64
+            let h = hash_key::<K>(&key)
+            let mut slot = (h & mask) as i64
+            let mut first_tomb: i64 = -1
+            let mut probes: i64 = 0
+            while probes < self.cap {
+                let mut st: u8 = 0
+                unsafe { st = ptr_read_u8(self.states, slot) }
+                if st == 0 {
+                    let mut target: i64 = slot
+                    if first_tomb >= 0 {
+                        target = first_tomb
+                    }
+                    unsafe {
+                        ptr_write_u8(self.states, target, 1)
+                        ptr_write::<K>(self.keys, target, key)
+                        ptr_write::<V>(self.vals, target, val)
+                    }
+                    self.len += 1
+                    return
                 }
+                if st == 2 && first_tomb < 0 {
+                    first_tomb = slot
+                } else if st == 1 {
+                    unsafe {
+                        let kp = ptr_add(self.keys, slot * ksz)
+                        if eq_key::<K>(kp, &key) {
+                            drop_in_place::<V>(ptr_add(self.vals, slot * vsz))
+                            ptr_write::<V>(self.vals, slot, val)
+                            return
+                        }
+                    }
+                }
+                slot = ((slot + 1) as u64 & mask) as i64
+                probes += 1
+            }
+            if first_tomb >= 0 {
                 unsafe {
-                    ptr_write_u8(self.states, target, 1)
-                    ptr_write::<K>(self.keys, target, key)
-                    ptr_write::<V>(self.vals, target, val)
+                    ptr_write_u8(self.states, first_tomb, 1)
+                    ptr_write::<K>(self.keys, first_tomb, key)
+                    ptr_write::<V>(self.vals, first_tomb, val)
                 }
                 self.len += 1
                 return
             }
-            if st == 2 && first_tomb < 0 {
-                first_tomb = slot
-            } else if st == 1 {
-                unsafe {
-                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
-                    if eq_key::<K>(&cur_k, &key) {
-                        ptr_write::<V>(self.vals, slot, val)
-                        return
-                    }
-                }
-            }
-            slot = ((slot + 1) as u64 & mask) as i64
+            self.grow(self.cap * 2)
+            attempt += 1
         }
     }
 
@@ -313,6 +371,7 @@ impl<K, V> HashMap<K, V> {
         effects [no_alloc]
     {
         if self.cap == 0 { return None }
+        let ksz = sizeof(K)
         let mask = (self.cap - 1) as u64
         let h = hash_key::<K>(&key)
         let mut slot = (h & mask) as i64
@@ -323,8 +382,8 @@ impl<K, V> HashMap<K, V> {
             if st == 0 { return None }
             if st == 1 {
                 unsafe {
-                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
-                    if eq_key::<K>(&cur_k, &key) {
+                    let kp = ptr_add(self.keys, slot * ksz)
+                    if eq_key::<K>(kp, &key) {
                         return Some(ptr_read::<V>(self.vals, slot))
                     }
                 }
@@ -346,6 +405,7 @@ impl<K, V> HashMap<K, V> {
         effects [no_alloc]
     {
         if self.cap == 0 { return None }
+        let ksz = sizeof(K)
         let mask = (self.cap - 1) as u64
         let h = hash_key::<K>(&key)
         let mut slot = (h & mask) as i64
@@ -356,9 +416,10 @@ impl<K, V> HashMap<K, V> {
             if st == 0 { return None }
             if st == 1 {
                 unsafe {
-                    let mut cur_k: K = ptr_read::<K>(self.keys, slot)
-                    if eq_key::<K>(&cur_k, &key) {
+                    let kp = ptr_add(self.keys, slot * ksz)
+                    if eq_key::<K>(kp, &key) {
                         let v: V = ptr_read::<V>(self.vals, slot)
+                        drop_in_place::<K>(kp)
                         ptr_write_u8(self.states, slot, 2)
                         self.len -= 1
                         return Some(v)
@@ -377,6 +438,7 @@ impl<K, V> Drop for HashMap<K, V> {
         effects [alloc]
     {
         if self.cap > 0 {
+            self.clear()
             unsafe {
                 free_bytes(self.states)
                 free_bytes(self.keys)

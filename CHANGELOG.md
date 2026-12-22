@@ -2,6 +2,17 @@
 
 All notable changes to **FEF9** (*Frank Edward Forrester 9000*) are documented here.
 
+## [Unreleased] - Security Hardening (Phases 1-3) & AI-First Tooling (3.20-3.22)
+### Security Fixes
+- **Phase 1 (10/10) - JSON Memory Corruption (UAF in `emit_enum_lit`):** Fixed missing `self.mark_moved(...)` when moving droppable payloads into tagged-union enum variants (`VariantPayload::Tuple` and `VariantPayload::Struct`) in `fef9c/src/codegen.rs`, which previously caused `User::from_json` to free `res.name.data` on the `Ok(res)` return path (`100/100` Linux corruption before fix -> `0/100` debug & release on Windows and Linux WSL2 after fix). Also null-terminated byte `0` in `String::with_capacity`.
+- **Phase 2 (9/10) - `--check-ub` Safety Checker Hardening:** Expanded the shadow heap table from `4096` to `65536` slots with clamped `@__fef9_ub_count` scans, poisoned quarantined freed buffers (`0xDE`), added `@__fef9_ub_check_slice`, `@__fef9_ub_check_write_slice`, and `@__fef9_ub_check_live_bounds`, and instrumented all 7 previously unguarded read/slice/string/hash/memcmp paths with zero release overhead and zero false positives across examples and conformance tests.
+- **Phase 3 (8/10) - `String`, `Vec`, and `HashMap` Ownership:** Added `drop_in_place::<T>(p)` and `mark_moved` in `ptr_write__`; rewrote `HashMap` (`grow`, `insert`, `get`, `remove`, new `clear`) to eliminate spurious local key/value copies and bounded tombstone probing; ensured `Vec::{clear,drop}`, `HashMap::{clear,drop,remove,insert}`, and `Box::drop` drop owned elements; closed borrowck holes for owned collection returns, derived-slice loans, mutating methods, and borrowed moves (`E0402`/`E0403`/`E0404`).
+
+### Added (AI-First Tooling, `3.20`-`3.22`)
+- **Compressed LLM Spec (`3.20`):** Added `FEF9_LLM_SPEC.md` (`3,831` `cl100k_base` / `3,872` `o200k_base` tokens, 13/13 compile- and lint-verified canonical snippets), root `llms.txt` (`21/21` verified links), and `scripts/verify_llm_spec.py`.
+- **Machine-Readable Self-Repair Diagnostics (`3.21`):** Added `fef9c check --format=json` (`schema_version: "1.0"`) with normalized `span` (`end_line`/`end_col`) and single concrete `fix` patch per error (`10/10` single-turn self-repairs verified).
+- **Canonical Formatting & Strict Linting (`3.22`):** Upgraded `fef9c fmt` to a complete, lossless, strictly idempotent formatter (`--check`, `--write`/`-w`, `--format=json`) and added canonical zero-entropy lints `L0105`-`L0108` with `fef9c lint --strict`.
+
 ## [1.0.0] - 2026-12-21
 ### Release Sign-Off
 - Bumped compiler, LLVM IR banners, C ABI emitter, test runner, and VS Code extension to `1.0.0`.
