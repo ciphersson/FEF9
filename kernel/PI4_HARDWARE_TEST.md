@@ -18,7 +18,7 @@ Note: Do not mark any physical variant as Verified until serial UART output belo
 
 ## 1. Build the Bare-Metal Kernel
 
-From `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c`:
+From `<FEF9_REPO>\fef9c`:
 
 ```powershell
 .\target\release\fef9c.exe build ..\kernel\hello_rpi4.fef9 --mode=bare --release --linker-script=..\kernel\rpi4_linker.ld --raw-bin=..\kernel\kernel8.img -o ..\kernel\hello_rpi4.elf

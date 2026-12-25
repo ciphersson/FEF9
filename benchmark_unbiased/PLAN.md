@@ -2,8 +2,8 @@
 
 Status: **APPROVED (Options 1 and 3 approved; HTTP server skipped)**
 Date: 2026-12-19
-Project Root: `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\`
-Benchmark Root: `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\benchmark_unbiased\`
+Project Root: `<FEF9_REPO>\`
+Benchmark Root: `<FEF9_REPO>\benchmark_unbiased\`
 
 Note on modifications: Neither `fef9c\` nor `kernel\` source files were modified. No packages or compilers were installed. No benchmark code has been written yet.
 
@@ -24,18 +24,18 @@ Note on modifications: Neither `fef9c\` nor `kernel\` source files were modified
 | `clang++` (LLVM bin) | Installed | `clang version 20.1.8`, Target: `x86_64-pc-windows-msvc` | `C:\Program Files\LLVM\bin\clang++.exe` |
 | `node` | Installed | `v24.19.0` | `C:\Program Files\nodejs\node.exe` |
 | `gfortran` | Installed | `GNU Fortran (GCC for Simply Fortran) 14.1.0` | `C:\Program Files (x86)\Simply Fortran 3\mingw-w64\bin\gfortran.exe` |
-| `rustc` | Installed | `rustc 1.89.0 (29483883e 2025-08-04)` | `C:\Users\forre\.cargo\bin\rustc.exe` |
-| `cargo` | Installed | `cargo 1.89.0 (c24e10642 2025-06-23)` | `C:\Users\forre\.cargo\bin\cargo.exe` |
+| `rustc` | Installed | `rustc 1.89.0 (29483883e 2025-08-04)` | `%USERPROFILE%\.cargo\bin\rustc.exe` |
+| `cargo` | Installed | `cargo 1.89.0 (c24e10642 2025-06-23)` | `%USERPROFILE%\.cargo\bin\cargo.exe` |
 | `python` | Installed | `Python 3.12.4` | `C:\Python312\python.exe` |
-| `python3` | MISSING | Windows Store app execution alias stub only | `C:\Users\forre\AppData\Local\Microsoft\WindowsApps\python3.exe` |
-| `fef9c` (release) | Built (Exit 0) | Package `0.1.0` (`Cargo.toml`), CLI banner reports `fef9c 0.3.0`, 1,545,216 bytes | `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe` |
-| `fef9c` (debug) | Present | 2,399,744 bytes (not used for timing) | `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\debug\fef9c.exe` |
+| `python3` | MISSING | Windows Store app execution alias stub only | `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps\python3.exe` |
+| `fef9c` (release) | Built (Exit 0) | Package `0.1.0` (`Cargo.toml`), CLI banner reports `fef9c 0.3.0`, 1,545,216 bytes | `<FEF9_REPO>\fef9c\target\release\fef9c.exe` |
+| `fef9c` (debug) | Present | 2,399,744 bytes (not used for timing) | `<FEF9_REPO>\fef9c\target\debug\fef9c.exe` |
 
 ### `fef9c` Release Build Result
-- Command run: `cargo build --release` inside `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c`
+- Command run: `cargo build --release` inside `<FEF9_REPO>\fef9c`
 - Result: **SUCCESS** (`Finished release profile [optimized] target(s) in 1m 33s`, exit code `0`)
 - Artifact: `target\release\fef9c.exe` (1,545,216 bytes)
-- Policy: All FEF9 checks, lints, builds, and compile-time measurements will invoke `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe` directly (never `cargo run`).
+- Policy: All FEF9 checks, lints, builds, and compile-time measurements will invoke `<FEF9_REPO>\fef9c\target\release\fef9c.exe` directly (never `cargo run`).
 
 ### C++ Compiler Selection Question (Requires Confirmation)
 Both `g++ 10.3.0` (TDM-GCC MinGW) and `clang++ 20.1.8` (`C:\Program Files\LLVM\bin\clang++.exe`, targeting `x86_64-pc-windows-msvc`) are installed on this machine. Default recommendation for Phase 1 is **`clang++ 20.1.8`** because FEF9 itself uses LLVM 20.1.8 (`clang.exe`) and the MSVC CRT on Windows, giving an apples-to-apples backend comparison. Please confirm whether to use `clang++ 20.1.8` or `g++ 10.3.0`.
@@ -121,7 +121,7 @@ Every entry below was verified directly in `fef9c\src\`, `examples\`, `benchmark
   - Fortran: `gfortran -O3 -march=native`
   - JavaScript: `node` plain (no extra flags)
   - Python: `python` (`CPython 3.12.4`) plain (no extra flags)
-  - FEF9: `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe build <file> --release -o <exe>` (invokes `clang -O3 -march=native -ffp-contract=fast`)
+  - FEF9: `<FEF9_REPO>\fef9c\target\release\fef9c.exe build <file> --release -o <exe>` (invokes `clang -O3 -march=native -ffp-contract=fast`)
 
 ---
 
@@ -238,7 +238,7 @@ Fixed inputs probing edge-case correctness and static/runtime diagnostics:
 ## 6. Phase 4 Raspberry Pi 4 Bare-Metal Check (Separate from Runtime Tables)
 
 - Build the existing `kernel\hello_rpi4.fef9` using:
-  `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe build ..\kernel\hello_rpi4.fef9 --mode=bare --release --linker-script=..\kernel\rpi4_linker.ld --raw-bin=..\kernel\kernel8.img -o ..\kernel\hello_rpi4.elf`
+  `<FEF9_REPO>\fef9c\target\release\fef9c.exe build ..\kernel\hello_rpi4.fef9 --mode=bare --release --linker-script=..\kernel\rpi4_linker.ld --raw-bin=..\kernel\kernel8.img -o ..\kernel\hello_rpi4.elf`
 - Record: success or exact error, `.elf` size, `kernel8.img` size, ELF header/machine inspection, and whether the same `.fef9` source compiles for Windows or is Pi-specific.
 - Kept strictly separate from x86_64 Windows runtime tables. No hardware boot claim will be made without physical Raspberry Pi 4 confirmation from the user.
 

@@ -1,7 +1,7 @@
 # FEF9 Benchmark CHANGELOG
 
 Phase 1 competitor code was verified and frozen before any `.fef9` file was written.
-All `fef9c` checks, lints, and builds use `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe`.
+All `fef9c` checks, lints, and builds use `<FEF9_REPO>\fef9c\target\release\fef9c.exe`.
 No files in `fef9c\` or `kernel\` were modified.
 
 ## Phase 2 Check and Lint Results (Initial Run)

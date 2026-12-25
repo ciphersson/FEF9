@@ -13,7 +13,7 @@ This folder (`Prime TIme/`) is **100% clean and upload-ready**. It contains no b
 ## 2. Initialize Git & Push from `Prime TIme/`
 
 ```powershell
-cd "C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\Prime TIme"
+cd "<FEF9_REPO>\Prime TIme"
 git init
 git branch -M main
 git add .

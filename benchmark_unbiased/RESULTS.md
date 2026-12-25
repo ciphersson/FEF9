@@ -3,7 +3,7 @@
 Run date: 2026-12-21 05:29:56
 Host: Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz (6 cores, 6 logical), 31.89 GB RAM, Windows 10 Home 10.0.19045 (64-bit)
 Methodology: 3 interleaved warmup rounds (discarded), 15 interleaved timed rounds, 60s timeout per run. No outliers excluded.
-FEF9 compiler used: `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\fef9c\target\release\fef9c.exe` (fef9c v0.6.0 release build, 3,246,592 bytes, invoked directly, never `cargo run`).
+FEF9 compiler used: `<FEF9_REPO>\fef9c\target\release\fef9c.exe` (fef9c v0.6.0 release build, 3,246,592 bytes, invoked directly, never `cargo run`).
 C++ compiler used: `clang++ 20.1.8` (`C:\Program Files\LLVM\bin\clang++.exe`, `-std=c++20 -O3 -march=native -Wall -Wextra`).
 Other toolchains: `rustc 1.89.0` (`-C opt-level=3 -C target-cpu=native`), `gfortran 14.1.0` (`-O3 -march=native -Wall -Wextra`), `node v24.19.0`, `python 3.12.4`.
 
@@ -134,7 +134,7 @@ Reference stdout SHA-256 prefix: `285a9e37454a1258`
 | `python` | 0 | 34.751 | N/A | 18 | 0 | overflow=9223372036854775808 (arbitrary_precision_int) ; empty_bytes=0 ; utf8_bytes=9 str_len_codepoints=5 idx3_char='é' ; sorted=APPLE,Banana,Cherry,apple,apricot |
 | `fef9` | 0 | 189.657 | 159,744 | 110 | 0 | overflow=-9223372036854775808 ; overflow_detected=1 ; empty_bytes=0 ; utf8_bytes=9 ; utf8_codepoints=5 ; utf8_idx3_codepoint=0xe9 ; utf8_idx3_byte=0xc3 ; utf8_valid=1 ; sorted=APPLE,Banana,Cherry,apple,apricot |
 
-- **Rust debug-mode `i64` overflow check:** `exit=101, stderr=thread 'main' panicked at C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\benchmark_unbiased\correctness_traps\rust\correctness_traps.rs:12:15:` (contrasted with release wraparound `-9223372036854775808`).
+- **Rust debug-mode `i64` overflow check:** `exit=101, stderr=thread 'main' panicked at <FEF9_REPO>\benchmark_unbiased\correctness_traps\rust\correctness_traps.rs:12:15:` (contrasted with release wraparound `-9223372036854775808`).
 - **C++ `i64` overflow:** signed overflow is undefined behavior in C++; compiled binary printed `-9223372036854775808` (wrapped silently).
 - **JavaScript `Number` vs `BigInt`:** `Number` silently rounded `9223372036854775807 + 1` to `9223372036854776000` (IEEE-754 precision loss); `BigInt` gave exact `9223372036854775808`.
 - **Python `int`:** promoted cleanly to arbitrary precision `9223372036854775808`.
@@ -145,7 +145,7 @@ Reference stdout SHA-256 prefix: `285a9e37454a1258`
 ### Verbatim FEF9 `check`, `lint`, and `test --check-ub` Output (`correctness_traps.fef9`)
 - `fef9c.exe check` (exit `0`):
 ```text
-[check] OK: C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\benchmark_unbiased\correctness_traps\fef9\correctness_traps.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 12 fns)
+[check] OK: <FEF9_REPO>\benchmark_unbiased\correctness_traps\fef9\correctness_traps.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 12 fns)
 ```
 - `fef9c.exe lint` (exit `0`):
 ```json
@@ -249,7 +249,7 @@ This verifies bare-metal AArch64 artifact generation only. It is NOT a Linux ARM
 
 ## 9. Exact Reproduction Commands
 
-From a clean checkout of `C:\Users\forre\Desktop\FEF9\FEF9_Phase2_Milestone\`:
+From a clean checkout of `<FEF9_REPO>\`:
 
 ```powershell
 # 1. Build FEF9 compiler in release mode
