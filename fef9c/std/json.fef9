@@ -1,10 +1,69 @@
 module std::json
 
 // Pure-FEF9 reusable structural JSON scanning & validation helpers (zero extern "C").
+//
+// Documented limits:
+// - JSON_MAX_DEPTH = 64 (iterative fixed stack, zero recursion)
+// - JSON_MAX_INPUT_BYTES = 16777216 (16 MiB)
+//
+// Error codes returned by json_validate / json_validate_bytes:
+// - 0: valid JSON
+// - 1: invalid root / empty input
+// - 2: unexpected EOF / unterminated container
+// - 3: invalid string (unterminated, control byte < 0x20, invalid UTF-8, bad escape, bad \uXXXX, lone surrogate)
+// - 4: expected ':' after object key
+// - 5: invalid value (bad literal or number, leading zero, invalid suffix)
+// - 6: malformed comma or missing delimiter
+// - 7: duplicate object key (enforced by @json from_json; json_validate is zero-alloc structural validation)
+// - 8: nesting depth limit exceeded (> 64)
+// - 9: trailing non-whitespace data after root value
+// - 10: input size limit exceeded (> 16 MiB or negative length)
+
+pub pure fn json_max_depth() -> i64
+    effects [no_alloc]
+{
+    return 64
+}
+
+pub pure fn json_max_input_bytes() -> i64
+    effects [no_alloc]
+{
+    return 16777216
+}
+
+pure fn json_is_delim(b: u8) -> bool
+    effects [no_alloc]
+{
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 125 || b == 93
+}
+
+pure fn json_hex_val(b: u8) -> i32
+    effects [no_alloc]
+{
+    if b >= 48 && b <= 57 { return (b - 48) as i32 }
+    if b >= 65 && b <= 70 { return (b - 55) as i32 }
+    if b >= 97 && b <= 102 { return (b - 87) as i32 }
+    return -1
+}
+
+pure fn json_parse_hex4(buf: ptr, len: i64, pos: i64) -> i32
+    effects [no_alloc]
+{
+    if pos < 0 || pos + 4 > len { return -1 }
+    unsafe {
+        let d0 = json_hex_val(ptr_read_u8(buf, pos))
+        let d1 = json_hex_val(ptr_read_u8(buf, pos + 1))
+        let d2 = json_hex_val(ptr_read_u8(buf, pos + 2))
+        let d3 = json_hex_val(ptr_read_u8(buf, pos + 3))
+        if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1 }
+        return (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
+    }
+}
 
 pub pure fn json_skip_ws(buf: ptr, len: i64, start_pos: i64) -> i64
     effects [no_alloc]
 {
+    if len < 0 || start_pos < 0 { return -1 }
     let mut p: i64 = start_pos
     unsafe {
         while p < len {
@@ -22,52 +81,159 @@ pub pure fn json_skip_ws(buf: ptr, len: i64, start_pos: i64) -> i64
 pub pure fn json_skip_string(buf: ptr, len: i64, start_pos: i64) -> i64
     effects [no_alloc]
 {
+    if len < 0 || start_pos < 0 || start_pos >= len { return -1 }
     let mut p: i64 = start_pos
-    if p >= len { return -1 }
     unsafe {
         if ptr_read_u8(buf, p) != 34 { return -1 }
         p += 1
         while p < len {
             let c = ptr_read_u8(buf, p)
-            p += 1
             if c == 34 {
-                return p
+                return p + 1
+            }
+            if c < 32 {
+                return -1
             }
             if c == 92 {
+                p += 1
                 if p >= len { return -1 }
                 let esc = ptr_read_u8(buf, p)
-                if esc == 117 {
-                    p += 5
-                } else {
+                if esc == 34 || esc == 92 || esc == 47 || esc == 98 || esc == 102 || esc == 110 || esc == 114 || esc == 116 {
                     p += 1
+                } else if esc == 117 {
+                    let u1 = json_parse_hex4(buf, len, p + 1)
+                    if u1 < 0 { return -1 }
+                    p += 5
+                    if u1 >= 0xDC00 && u1 <= 0xDFFF {
+                        return -1
+                    }
+                    if u1 >= 0xD800 && u1 <= 0xDBFF {
+                        if p + 6 > len { return -1 }
+                        if ptr_read_u8(buf, p) != 92 || ptr_read_u8(buf, p + 1) != 117 {
+                            return -1
+                        }
+                        let u2 = json_parse_hex4(buf, len, p + 2)
+                        if u2 < 0xDC00 || u2 > 0xDFFF { return -1 }
+                        p += 6
+                    }
+                } else {
+                    return -1
                 }
-                if p > len { return -1 }
+            } else if c < 0x80 {
+                p += 1
+            } else if c >= 0xC2 && c <= 0xDF {
+                if p + 1 >= len { return -1 }
+                let b1 = ptr_read_u8(buf, p + 1)
+                if (b1 & 0xC0) != 0x80 { return -1 }
+                p += 2
+            } else if c >= 0xE0 && c <= 0xEF {
+                if p + 2 >= len { return -1 }
+                let b1 = ptr_read_u8(buf, p + 1)
+                let b2 = ptr_read_u8(buf, p + 2)
+                if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return -1 }
+                if c == 0xE0 && b1 < 0xA0 { return -1 }
+                if c == 0xED && b1 >= 0xA0 { return -1 }
+                p += 3
+            } else if c >= 0xF0 && c <= 0xF4 {
+                if p + 3 >= len { return -1 }
+                let b1 = ptr_read_u8(buf, p + 1)
+                let b2 = ptr_read_u8(buf, p + 2)
+                let b3 = ptr_read_u8(buf, p + 3)
+                if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return -1 }
+                if c == 0xF0 && b1 < 0x90 { return -1 }
+                if c == 0xF4 && b1 >= 0x90 { return -1 }
+                p += 4
+            } else {
+                return -1
             }
         }
     }
     return -1
 }
 
-pub pure fn json_parse_i64(buf: ptr, len: i64, start_pos: i64, out_val: *mut i64) -> i64
+pure fn json_skip_number(buf: ptr, len: i64, start_pos: i64) -> i64
     effects [no_alloc]
 {
-    let mut p: i64 = json_skip_ws(buf, len, start_pos)
-    let mut neg: i32 = 0
-    let mut v: i64 = 0
+    let mut p: i64 = start_pos
     unsafe {
-        if p < len && ptr_read_u8(buf, p) == 45 {
-            neg = 1
-            p += 1
-        }
+        if p < len && ptr_read_u8(buf, p) == 45 { p += 1 }
         if p >= len { return -1 }
         let c0 = ptr_read_u8(buf, p)
         if c0 == 48 {
             p += 1
+            if p < len {
+                let c1 = ptr_read_u8(buf, p)
+                if c1 >= 48 && c1 <= 57 { return -1 }
+            }
         } else if c0 >= 49 && c0 <= 57 {
             while p < len {
                 let d = ptr_read_u8(buf, p)
-                if d >= 48 && d <= 57 {
-                    v = v * 10 + ((d - 48) as i64)
+                if d >= 48 && d <= 57 { p += 1 } else { break }
+            }
+        } else {
+            return -1
+        }
+        if p < len && ptr_read_u8(buf, p) == 46 {
+            p += 1
+            let fstart = p
+            while p < len {
+                let d = ptr_read_u8(buf, p)
+                if d >= 48 && d <= 57 { p += 1 } else { break }
+            }
+            if p == fstart { return -1 }
+        }
+        if p < len {
+            let e = ptr_read_u8(buf, p)
+            if e == 101 || e == 69 {
+                p += 1
+                if p < len {
+                    let sgn = ptr_read_u8(buf, p)
+                    if sgn == 43 || sgn == 45 { p += 1 }
+                }
+                let estart = p
+                while p < len {
+                    let d = ptr_read_u8(buf, p)
+                    if d >= 48 && d <= 57 { p += 1 } else { break }
+                }
+                if p == estart { return -1 }
+            }
+        }
+        if p < len && !json_is_delim(ptr_read_u8(buf, p)) { return -1 }
+    }
+    return p
+}
+
+pub pure fn json_parse_i64(buf: ptr, len: i64, start_pos: i64, out_val: *mut i64) -> i64
+    effects [no_alloc]
+{
+    if len < 0 || start_pos < 0 { return -1 }
+    let mut p: i64 = json_skip_ws(buf, len, start_pos)
+    if p < 0 || p >= len { return -1 }
+    let mut neg = false
+    let max_pos: u64 = 9223372036854775807 as u64
+    let mut acc: u64 = 0
+    unsafe {
+        if ptr_read_u8(buf, p) == 45 {
+            neg = true
+            p += 1
+        }
+        if p >= len { return -1 }
+        let mut limit: u64 = max_pos
+        if neg { limit = max_pos + 1 }
+        let c0 = ptr_read_u8(buf, p)
+        if c0 == 48 {
+            p += 1
+            if p < len {
+                let c1 = ptr_read_u8(buf, p)
+                if c1 >= 48 && c1 <= 57 { return -1 }
+            }
+        } else if c0 >= 49 && c0 <= 57 {
+            while p < len {
+                let d_byte = ptr_read_u8(buf, p)
+                if d_byte >= 48 && d_byte <= 57 {
+                    let d = (d_byte - 48) as u64
+                    if acc > (limit - d) / 10 { return -1 }
+                    acc = acc * 10 + d
                     p += 1
                 } else {
                     break
@@ -76,10 +242,150 @@ pub pure fn json_parse_i64(buf: ptr, len: i64, start_pos: i64, out_val: *mut i64
         } else {
             return -1
         }
-        if neg != 0 {
-            v = -v
+        if p < len && !json_is_delim(ptr_read_u8(buf, p)) {
+            return -1
+        }
+        let mut v: i64 = 0
+        if neg {
+            if acc == max_pos + 1 {
+                v = (-9223372036854775807) - 1
+            } else {
+                v = 0 - (acc as i64)
+            }
+        } else {
+            v = acc as i64
         }
         ptr_write_u64(out_val, 0, v as u64)
     }
     return p
+}
+
+pub pure fn json_validate_bytes(buf: ptr, len: i64) -> i32
+    effects [no_alloc]
+{
+    if len < 0 || len > 16777216 { return 10 }
+    let mut i: i64 = json_skip_ws(buf, len, 0)
+    if i >= len { return 1 }
+    let mut stack: u8[64] = [0; 64]
+    let mut sp: i64 = 0
+    let mut state: i32 = 0
+    unsafe {
+        loop {
+            i = json_skip_ws(buf, len, i)
+            if state == 0 {
+                if i >= len { return 2 }
+                let c = ptr_read_u8(buf, i)
+                if c == 123 {
+                    if sp >= 64 { return 8 }
+                    stack[sp] = 1
+                    sp += 1
+                    i += 1
+                    i = json_skip_ws(buf, len, i)
+                    if i >= len { return 2 }
+                    if ptr_read_u8(buf, i) == 125 {
+                        sp -= 1
+                        i += 1
+                        state = 2
+                    } else {
+                        state = 1
+                    }
+                } else if c == 91 {
+                    if sp >= 64 { return 8 }
+                    stack[sp] = 2
+                    sp += 1
+                    i += 1
+                    i = json_skip_ws(buf, len, i)
+                    if i >= len { return 2 }
+                    if ptr_read_u8(buf, i) == 93 {
+                        sp -= 1
+                        i += 1
+                        state = 2
+                    } else {
+                        state = 0
+                    }
+                } else if c == 34 {
+                    let snext = json_skip_string(buf, len, i)
+                    if snext < 0 { return 3 }
+                    i = snext
+                    state = 2
+                } else if c == 116 {
+                    if i + 4 > len { return 5 }
+                    if ptr_read_u8(buf, i + 1) != 114 || ptr_read_u8(buf, i + 2) != 117 || ptr_read_u8(buf, i + 3) != 101 { return 5 }
+                    i += 4
+                    if i < len && !json_is_delim(ptr_read_u8(buf, i)) { return 5 }
+                    state = 2
+                } else if c == 102 {
+                    if i + 5 > len { return 5 }
+                    if ptr_read_u8(buf, i + 1) != 97 || ptr_read_u8(buf, i + 2) != 108 || ptr_read_u8(buf, i + 3) != 115 || ptr_read_u8(buf, i + 4) != 101 { return 5 }
+                    i += 5
+                    if i < len && !json_is_delim(ptr_read_u8(buf, i)) { return 5 }
+                    state = 2
+                } else if c == 110 {
+                    if i + 4 > len { return 5 }
+                    if ptr_read_u8(buf, i + 1) != 117 || ptr_read_u8(buf, i + 2) != 108 || ptr_read_u8(buf, i + 3) != 108 { return 5 }
+                    i += 4
+                    if i < len && !json_is_delim(ptr_read_u8(buf, i)) { return 5 }
+                    state = 2
+                } else if c == 45 || (c >= 48 && c <= 57) {
+                    let nnext = json_skip_number(buf, len, i)
+                    if nnext < 0 { return 5 }
+                    i = nnext
+                    state = 2
+                } else if c == 44 {
+                    return 6
+                } else {
+                    return 5
+                }
+            } else if state == 1 {
+                if i >= len { return 2 }
+                let kc = ptr_read_u8(buf, i)
+                if kc == 44 { return 6 }
+                if kc != 34 { return 3 }
+                let knext = json_skip_string(buf, len, i)
+                if knext < 0 { return 3 }
+                i = json_skip_ws(buf, len, knext)
+                if i >= len { return 2 }
+                if ptr_read_u8(buf, i) != 58 { return 4 }
+                i += 1
+                state = 0
+            } else {
+                if sp == 0 {
+                    i = json_skip_ws(buf, len, i)
+                    if i != len { return 9 }
+                    return 0
+                }
+                if i >= len { return 2 }
+                let c = ptr_read_u8(buf, i)
+                let kind = stack[sp - 1]
+                if c == 44 {
+                    i += 1
+                    i = json_skip_ws(buf, len, i)
+                    if i >= len { return 2 }
+                    let nc = ptr_read_u8(buf, i)
+                    if nc == 125 || nc == 93 || nc == 44 { return 6 }
+                    if kind == 1 {
+                        state = 1
+                    } else {
+                        state = 0
+                    }
+                } else if kind == 1 && c == 125 {
+                    sp -= 1
+                    i += 1
+                    state = 2
+                } else if kind == 2 && c == 93 {
+                    sp -= 1
+                    i += 1
+                    state = 2
+                } else {
+                    return 6
+                }
+            }
+        }
+    }
+}
+
+pub fn json_validate(raw: &str) -> i32
+    effects [no_alloc]
+{
+    return json_validate_bytes(raw.ptr, raw.len)
 }

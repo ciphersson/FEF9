@@ -9,11 +9,11 @@ use fef9c::codegen::{CompileMode, LlvmEmitter};
 use fef9c::comptime::{ComptimeEvaluator, ComptimeExpr, ComptimeFn, ComptimeStmt, ConstValue};
 use fef9c::debuginfo::{DebugFormat, DebugInfoBuilder};
 use fef9c::diag::{byte_range_to_span, enrich_diagnostics, render_json_diag};
-use fef9c::driver::{BuildConfig, build_native};
+use fef9c::driver::{BuildConfig, build_native_timed, build_native_with_cpu};
 use fef9c::effects::{EffectChecker, load_fef9_toml_ceiling};
 use fef9c::ffi_audit::{Lockfile, audit_program};
 use fef9c::fmt_lint::{FmtExpr, FmtFn, FmtProgram, FmtStmt, Formatter, Linter};
-use fef9c::frontend::{parse_file, parse_source};
+use fef9c::frontend::{parse_file, parse_file_timed, parse_source};
 use fef9c::modules::build_incremental;
 use fef9c::monomorph::monomorphize_program;
 use fef9c::layout::{FieldType, StructField, StructRepr, compute_struct_layout, emit_llvm_struct, emit_packed_getter};
@@ -53,6 +53,7 @@ fn main() {
     let fmt_check = args.iter().any(|a| a == "--check");
     let fmt_write = args.iter().any(|a| a == "--write" || a == "-w");
     let lint_strict = args.iter().any(|a| a == "--strict");
+    let profile_phases = args.iter().any(|a| a == "--profile-phases");
     let mode = if bare { CompileMode::Bare } else { CompileMode::Managed };
 
     let ceiling_override: Option<Vec<String>> = args
@@ -77,12 +78,18 @@ fn main() {
         .iter()
         .find_map(|a| a.strip_prefix("--target="))
         .unwrap_or(default_target);
+    let target_cpu = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--target-cpu="));
 
     match cmd {
-        "check"       => cmd_check(rest, mode, json, locked, ceiling_override.as_deref()),
-        "emit-ir"     => cmd_emit_ir(rest, target, mode, debug_info, check_ub, locked, ceiling_override.as_deref()),
-        "build"       => cmd_build(rest, target, mode, release, gui, debug_info, check_ub, locked, incremental, ceiling_override.as_deref()),
-        "run"         => cmd_run(rest, target, release, gui, debug_info, check_ub, locked, ceiling_override.as_deref()),
+        "--version" | "-V" | "version" => {
+            println!("fef9c {}", env!("CARGO_PKG_VERSION"));
+        }
+        "check"       => cmd_check(rest, mode, json, locked, ceiling_override.as_deref(), profile_phases),
+        "emit-ir"     => cmd_emit_ir(rest, target, mode, debug_info, check_ub, locked, ceiling_override.as_deref(), profile_phases),
+        "build"       => cmd_build(rest, target, target_cpu, mode, release, gui, debug_info, check_ub, locked, incremental, ceiling_override.as_deref(), profile_phases),
+        "run"         => cmd_run(rest, target, target_cpu, release, gui, debug_info, check_ub, locked, ceiling_override.as_deref()),
         "test"        => cmd_test(check_ub, json, locked, rest),
         "init"        => cmd_pkg_init(rest),
         "new"         => cmd_pkg_new(rest),
@@ -111,7 +118,7 @@ fn main() {
         "check-ub"    => cmd_check_ub(),
         "debuginfo"   => cmd_debuginfo(mode),
         "run-all" => {
-            cmd_emit_ir(&[], target, mode, debug_info, false, false, None);
+            cmd_emit_ir(&[], target, mode, debug_info, false, false, None, false);
             cmd_simd_matmul(target);
             cmd_c_abi(target);
             cmd_layout();
@@ -165,7 +172,7 @@ fn collect_libs(args: &[String]) -> Vec<String> {
 
 fn print_usage() {
     println!(
-        "fef9c 1.0.0 - FEF9 (Frank Edward Forrester 9000) Compiler & Tooling CLI
+        "fef9c {} - FEF9 (Frank Edward Forrester 9000) Compiler & Tooling CLI
 
 USAGE:
     fef9c <SUBCOMMAND> [FILE.fef9] [OPTIONS]
@@ -202,6 +209,8 @@ OPTIONS:
     -o <PATH>                   Output path (.ll, .exe, .elf, or .lock.json)
     --mode=bare                 Target freestanding bare-metal
     --target=<TRIPLE>           Override LLVM target triple
+    --target-cpu=<CPU>          Target CPU for baseline codegen (default: x86-64 portable)
+    --profile-phases            Emit per-phase JSON timing breakdown to stderr
     --linker-script=<PATH>      Linker script for --mode=bare
     --raw-bin=<PATH>            Emit raw binary image via rust-objcopy (e.g. kernel8.img)
     --release                   Compile with -O3/-march=native (managed) or -O2 (bare)
@@ -213,7 +222,8 @@ OPTIONS:
     -l<LIB>                     Link extra system library (e.g. -luser32 -lgdi32)
     --gui                       Link Windows GUI subsystem (no console window)
     --format=<human|json>       Output format (alias: --json for --format=json)
-    --json                      Emit machine-readable JSON diagnostics"
+    --json                      Emit machine-readable JSON diagnostics",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -229,14 +239,64 @@ fn find_lockfile(start_path: &Path) -> Option<PathBuf> {
     None
 }
 
+#[derive(Default)]
+struct PhaseTimings {
+    lex_ms: f64,
+    parse_ms: f64,
+    monomorph_ms: f64,
+    typeck_ms: f64,
+    effects_ms: f64,
+    borrowck_ms: f64,
+    ffi_audit_ms: f64,
+    codegen_ms: f64,
+    llvm_opt_ms: f64,
+    link_ms: f64,
+    ir_bytes: usize,
+    fns_total: usize,
+    fns_emitted: usize,
+}
+
+impl PhaseTimings {
+    fn emit_stderr(&self, total_ms: f64) {
+        let j = serde_json::json!({
+            "lex_ms": (self.lex_ms * 1000.0).round() / 1000.0,
+            "parse_ms": (self.parse_ms * 1000.0).round() / 1000.0,
+            "monomorph_ms": (self.monomorph_ms * 1000.0).round() / 1000.0,
+            "typeck_ms": (self.typeck_ms * 1000.0).round() / 1000.0,
+            "effects_ms": (self.effects_ms * 1000.0).round() / 1000.0,
+            "borrowck_ms": (self.borrowck_ms * 1000.0).round() / 1000.0,
+            "ffi_audit_ms": (self.ffi_audit_ms * 1000.0).round() / 1000.0,
+            "codegen_ms": (self.codegen_ms * 1000.0).round() / 1000.0,
+            "llvm_opt_ms": (self.llvm_opt_ms * 1000.0).round() / 1000.0,
+            "link_ms": (self.link_ms * 1000.0).round() / 1000.0,
+            "total_ms": (total_ms * 1000.0).round() / 1000.0,
+            "ir_bytes": self.ir_bytes,
+            "fns_total": self.fns_total,
+            "fns_emitted": self.fns_emitted,
+        });
+        eprintln!("[profile-phases] {}", j);
+    }
+}
+
 fn check_pipeline(
     path: &Path,
     mode: CompileMode,
     locked: bool,
     ceiling_override: Option<&[String]>,
 ) -> Result<Program, Vec<serde_json::Value>> {
+    let mut pt = PhaseTimings::default();
+    check_pipeline_timed(path, mode, locked, ceiling_override, &mut pt)
+}
+
+fn check_pipeline_timed(
+    path: &Path,
+    mode: CompileMode,
+    locked: bool,
+    ceiling_override: Option<&[String]>,
+    pt: &mut PhaseTimings,
+) -> Result<Program, Vec<serde_json::Value>> {
     let raw_src = fs::read_to_string(path).unwrap_or_default();
-    let (prog, parse_diags) = match parse_file(path) {
+    let (prog, parse_diags, ptm) = match parse_file_timed(path) {
         Ok(r) => r,
         Err(e) => {
             return Err(vec![serde_json::json!({
@@ -244,6 +304,8 @@ fn check_pipeline(
             })]);
         }
     };
+    pt.lex_ms = ptm.lex_ms;
+    pt.parse_ms = ptm.parse_ms;
 
     let mut errors = Vec::new();
     for d in parse_diags {
@@ -251,19 +313,26 @@ fn check_pipeline(
             errors.push(serde_json::to_value(d).unwrap());
         }
     }
+    let t_mono = std::time::Instant::now();
     let concrete_prog = match monomorphize_program(&prog) {
         Ok(cp) => cp,
         Err(merrs) => {
+            pt.monomorph_ms = t_mono.elapsed().as_secs_f64() * 1000.0;
             for me in merrs {
                 errors.push(serde_json::to_value(me).unwrap());
             }
             return Err(errors);
         }
     };
+    pt.monomorph_ms = t_mono.elapsed().as_secs_f64() * 1000.0;
     let prog = concrete_prog;
+    pt.fns_total = prog.all_functions().len();
+
+    let t_tc = std::time::Instant::now();
     for e in TypeChecker::new().check_program(&prog) {
         errors.push(serde_json::to_value(e).unwrap());
     }
+    pt.typeck_ms = t_tc.elapsed().as_secs_f64() * 1000.0;
 
     // Load fef9.toml effect_ceiling unless explicitly overridden
     let ceiling_owned: Vec<String> = if let Some(ov) = ceiling_override {
@@ -272,20 +341,26 @@ fn check_pipeline(
         load_fef9_toml_ceiling(path).map(|(_, c)| c).unwrap_or_default()
     };
     let ceiling_refs: Vec<&str> = ceiling_owned.iter().map(String::as_str).collect();
+    let t_eff = std::time::Instant::now();
     for e in EffectChecker::new(mode, &ceiling_refs).check_program(&prog) {
         errors.push(serde_json::to_value(e).unwrap());
     }
+    pt.effects_ms = t_eff.elapsed().as_secs_f64() * 1000.0;
 
+    let t_bc = std::time::Instant::now();
     let mut bc = BorrowChecker::new();
     bc.check_no_manual_lifetimes(&raw_src);
     bc.check_program(&prog);
     for e in bc.finish() {
         errors.push(serde_json::to_value(e).unwrap());
     }
+    pt.borrowck_ms = t_bc.elapsed().as_secs_f64() * 1000.0;
 
+    let t_ffi = std::time::Instant::now();
     for e in audit_program(&prog) {
         errors.push(serde_json::to_value(e).unwrap());
     }
+    pt.ffi_audit_ms = t_ffi.elapsed().as_secs_f64() * 1000.0;
 
     if locked {
         match find_lockfile(path) {
@@ -320,7 +395,9 @@ fn resolve_manifest_arg(args: &[String]) -> Option<PathBuf> {
     if cwd.exists() { Some(cwd) } else { None }
 }
 
-fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceiling_override: Option<&[String]>) {
+fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceiling_override: Option<&[String]>, profile_phases: bool) {
+    let t_total = std::time::Instant::now();
+    let mut pt = PhaseTimings::default();
     let Some(file) = find_positional_file(args) else {
         if let Some(manifest) = resolve_manifest_arg(args) {
             match pkg::check_package(&manifest, locked, ceiling_override) {
@@ -359,8 +436,11 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
         eprintln!("Usage: fef9c check <file.fef9> [--mode=bare] [--format=json] [--json] [--locked] [--effect-ceiling=...]");
         exit(1);
     };
-    match check_pipeline(Path::new(file), mode, locked, ceiling_override) {
+    match check_pipeline_timed(Path::new(file), mode, locked, ceiling_override, &mut pt) {
         Ok(prog) => {
+            if profile_phases {
+                pt.emit_stderr(t_total.elapsed().as_secs_f64() * 1000.0);
+            }
             if json {
                 println!(
                     "{}",
@@ -411,10 +491,12 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
     }
 }
 
-fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: bool, check_ub: bool, locked: bool, ceiling_override: Option<&[String]>) {
+fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: bool, check_ub: bool, locked: bool, ceiling_override: Option<&[String]>, profile_phases: bool) {
+    let t_total = std::time::Instant::now();
+    let mut pt = PhaseTimings::default();
     let out_path = find_flag_value(args, "-o", "--out=").unwrap_or("out.ll");
     let prog = if let Some(file) = find_positional_file(args) {
-        match check_pipeline(Path::new(file), mode, locked, ceiling_override) {
+        match check_pipeline_timed(Path::new(file), mode, locked, ceiling_override, &mut pt) {
             Ok(p) => p,
             Err(errs) => {
                 eprintln!("[emit-ir] Check failed:\n{}", serde_json::to_string_pretty(&errs).unwrap());
@@ -456,6 +538,7 @@ fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: boo
     if let Some(file) = find_positional_file(args) {
         emitter = emitter.with_source_file(Path::new(file));
     }
+    let t_cg = std::time::Instant::now();
     let ir = match emitter.emit_program_checked(&prog)
     {
         Ok(ir) => ir,
@@ -466,13 +549,20 @@ fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: boo
             exit(1);
         }
     };
+    pt.codegen_ms = t_cg.elapsed().as_secs_f64() * 1000.0;
+    pt.ir_bytes = ir.len();
+    pt.fns_emitted = ir.matches("\ndefine ").count() + usize::from(ir.starts_with("define "));
     fs::write(out_path, &ir).expect("failed to write LLVM IR");
+    if profile_phases {
+        pt.emit_stderr(t_total.elapsed().as_secs_f64() * 1000.0);
+    }
     println!("[emit-ir] Wrote {} ({} bytes, target={})", out_path, ir.len(), target);
 }
 
 fn cmd_build(
     args: &[String],
     target: &str,
+    target_cpu: Option<&str>,
     mode: CompileMode,
     release: bool,
     gui: bool,
@@ -481,7 +571,10 @@ fn cmd_build(
     locked: bool,
     incremental: bool,
     ceiling_override: Option<&[String]>,
+    profile_phases: bool,
 ) {
+    let t_total = std::time::Instant::now();
+    let mut pt = PhaseTimings::default();
     let Some(file) = find_positional_file(args) else {
         if let Some(manifest) = resolve_manifest_arg(args) {
             let out_ov = find_flag_value(args, "-o", "--out=").map(PathBuf::from);
@@ -498,7 +591,7 @@ fn cmd_build(
         exit(1);
     };
     let src_path = Path::new(file);
-    let prog = match check_pipeline(src_path, mode, locked, ceiling_override) {
+    let prog = match check_pipeline_timed(src_path, mode, locked, ceiling_override, &mut pt) {
         Ok(p) => p,
         Err(errs) => {
             eprintln!("[build] Check failed:\n{}", serde_json::to_string_pretty(&errs).unwrap());
@@ -537,6 +630,7 @@ fn cmd_build(
         }
     }
 
+    let t_cg = std::time::Instant::now();
     let ir = match LlvmEmitter::new(target, mode)
         .with_debug(debug_info)
         .with_source_file(src_path)
@@ -551,6 +645,9 @@ fn cmd_build(
             exit(1);
         }
     };
+    pt.codegen_ms = t_cg.elapsed().as_secs_f64() * 1000.0;
+    pt.ir_bytes = ir.len();
+    pt.fns_emitted = ir.matches("\ndefine ").count() + usize::from(ir.starts_with("define "));
     fs::write(&ir_path, &ir).expect("failed to write intermediate .ll");
 
     let cfg = BuildConfig {
@@ -565,7 +662,19 @@ fn cmd_build(
         gui_subsystem: gui,
         debug_info,
     };
-    if let Err(e) = build_native(&cfg) {
+    if profile_phases {
+        match build_native_timed(&cfg, target_cpu) {
+            Ok(nt) => {
+                pt.llvm_opt_ms = nt.llvm_opt_ms;
+                pt.link_ms = nt.link_ms;
+                pt.emit_stderr(t_total.elapsed().as_secs_f64() * 1000.0);
+            }
+            Err(e) => {
+                eprintln!("[build] FAILED: {}", e);
+                exit(1);
+            }
+        }
+    } else if let Err(e) = build_native_with_cpu(&cfg, target_cpu) {
         eprintln!("[build] FAILED: {}", e);
         exit(1);
     }
@@ -578,6 +687,7 @@ fn cmd_build(
 fn cmd_run(
     args: &[String],
     target: &str,
+    target_cpu: Option<&str>,
     release: bool,
     gui: bool,
     debug_info: bool,
@@ -643,7 +753,7 @@ fn cmd_run(
         gui_subsystem: gui,
         debug_info,
     };
-    if let Err(e) = build_native(&cfg) {
+    if let Err(e) = build_native_with_cpu(&cfg, target_cpu) {
         eprintln!("[run] Build failed: {}", e);
         exit(1);
     }

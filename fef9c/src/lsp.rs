@@ -18,6 +18,7 @@ use crate::{Expr, FnDecl, Program, Stmt, TypeExpr};
 const STD_MODULES: &[(&str, &str)] = &[
     ("core", "Option, Result, Poll, YieldOnce, Box, Drop"),
     ("collections", "Vec<T>, HashMap<K, V>"),
+    ("arena", "Safe generational Arena<T>, ArenaRef<T>, and ByteArena"),
     ("string", "String, str_slice_from_raw"),
     ("utf8", "UTF-8 validation and codepoint iteration"),
     ("sort", "In-place sorting helpers"),

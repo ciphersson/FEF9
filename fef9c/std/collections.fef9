@@ -171,6 +171,9 @@ impl<T> Vec<T> {
     {
         if idx >= 0 && idx < self.len {
             unsafe {
+                if needs_drop::<T>() {
+                    drop_in_place::<T>(ptr_add(self.data, idx * sizeof(T)))
+                }
                 ptr_write::<T>(self.data, idx, val)
             }
         }

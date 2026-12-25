@@ -14,6 +14,26 @@ const BARE_FORBIDDEN_EFFECTS: &[&str] = &[
     "concurrent", "io", "env", "proc", "rand", "net", "fs", "ui", "spawn",
 ];
 
+const ALLOC_BUILTINS: &[&str] = &[
+    "alloc_bytes", "alloc_uninit", "realloc_bytes", "free_bytes",
+];
+
+const IO_BUILTINS: &[&str] = &[
+    "print_str", "println_str", "print_str_slice", "println_str_slice",
+    "print_i64", "print_u64", "print_f64", "print_f64_fixed",
+    "io_write_stdout", "io_write_stderr", "io_read_stdin",
+];
+
+const FS_BUILTINS: &[&str] = &[
+    "fs_open", "fs_close", "fs_read", "fs_write", "fs_seek", "fs_flush",
+    "fs_exists", "fs_is_dir", "fs_remove_file", "fs_mkdir", "fs_list_dir",
+    "file_read_all", "file_write_all",
+];
+
+const TIME_BUILTINS: &[&str] = &[
+    "time_monotonic_ns", "time_unix_secs", "time_sleep_ms",
+];
+
 const OS_BUILTIN_EFFECTS: &[(&str, &str)] = &[
     ("env_get", "env"),
     ("env_set", "env"),
@@ -163,6 +183,15 @@ impl EffectChecker {
             .collect();
 
         let all_fns = program.all_functions();
+        let all_fn_names: HashSet<&str> = all_fns
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        let extern_fn_names: HashSet<&str> = program
+            .extern_fns
+            .iter()
+            .map(|ef| ef.name.as_str())
+            .collect();
         let pure_fns: HashSet<&str> = all_fns
             .iter()
             .filter(|f| f.is_pure)
@@ -173,7 +202,18 @@ impl EffectChecker {
         for f in &all_fns {
             let mut callees = Vec::new();
             let mut writes_mut_static = false;
-            collect_stmts(&f.stmts, &mut callees, &mut_statics, &mut writes_mut_static);
+            let mut has_arena_stmt = false;
+            collect_stmts(&f.stmts, &mut callees, &mut_statics, &mut writes_mut_static, &mut has_arena_stmt);
+
+            let declares_no_alloc = f.effects.iter().any(|e| e == "no_alloc");
+            let declares_no_io = f.effects.iter().any(|e| e == "no_io");
+            if declares_no_alloc && has_arena_stmt {
+                self.err(
+                    &f.name,
+                    "E0503",
+                    format!("Function `{}` declares `no_alloc` but performs heap allocation via `arena`", f.name),
+                );
+            }
 
             if f.is_pure {
                 for eff in &f.effects {
@@ -193,7 +233,18 @@ impl EffectChecker {
                     );
                 }
                 for callee in &callees {
-                    if all_fns.iter().any(|cand| cand.name == *callee) && !pure_fns.contains(callee.as_str()) {
+                    if IO_BUILTINS.contains(&callee.as_str())
+                        || FS_BUILTINS.contains(&callee.as_str())
+                        || TIME_BUILTINS.contains(&callee.as_str())
+                        || CONCURRENT_PRIMITIVES.contains(&callee.as_str())
+                        || OS_BUILTIN_EFFECTS.iter().any(|(b, _)| *b == callee.as_str())
+                    {
+                        self.err(
+                            &f.name,
+                            "E0504",
+                            format!("`pure fn {}` cannot call impure builtin `{}`", f.name, callee),
+                        );
+                    } else if all_fn_names.contains(callee.as_str()) && !pure_fns.contains(callee.as_str()) {
                         self.err(
                             &f.name,
                             "E0504",
@@ -204,6 +255,20 @@ impl EffectChecker {
             }
 
             for callee in &callees {
+                if declares_no_alloc && ALLOC_BUILTINS.contains(&callee.as_str()) {
+                    self.err(
+                        &f.name,
+                        "E0503",
+                        format!("Function `{}` declares `no_alloc` but performs heap allocation via `{}`", f.name, callee),
+                    );
+                }
+                if declares_no_io && IO_BUILTINS.contains(&callee.as_str()) {
+                    self.err(
+                        &f.name,
+                        "E0503",
+                        format!("Function `{}` declares `no_io` but calls I/O builtin `{}`", f.name, callee),
+                    );
+                }
                 if CONCURRENT_PRIMITIVES.contains(&callee.as_str())
                     && !f.effects.iter().any(|e| e == "concurrent")
                     && f.name != "spawn"
@@ -299,7 +364,7 @@ impl EffectChecker {
                             check_eff("alloc", "uses");
                         } else if CONCURRENT_PRIMITIVES.contains(&callee.as_str()) {
                             check_eff("concurrent", "uses");
-                        } else if program.extern_fns.iter().any(|ef| ef.name == *callee) {
+                        } else if extern_fn_names.contains(callee.as_str()) {
                             check_eff("ffi", "uses");
                         }
                         for &(bname, req_eff) in OS_BUILTIN_EFFECTS {
@@ -400,7 +465,7 @@ fn target_root(expr: &Expr) -> Option<&str> {
     }
 }
 
-fn collect_stmts(stmts: &[Stmt], out: &mut Vec<String>, mut_statics: &HashSet<&str>, writes_mut: &mut bool) {
+fn collect_stmts(stmts: &[Stmt], out: &mut Vec<String>, mut_statics: &HashSet<&str>, writes_mut: &mut bool, has_arena: &mut bool) {
     for s in stmts {
         match s {
             Stmt::Let { value, .. } => collect_expr(value, out),
@@ -416,31 +481,32 @@ fn collect_stmts(stmts: &[Stmt], out: &mut Vec<String>, mut_statics: &HashSet<&s
             Stmt::Expr(e) => collect_expr(e, out),
             Stmt::If { cond, then_body, else_body } => {
                 collect_expr(cond, out);
-                collect_stmts(then_body, out, mut_statics, writes_mut);
-                collect_stmts(else_body, out, mut_statics, writes_mut);
+                collect_stmts(then_body, out, mut_statics, writes_mut, has_arena);
+                collect_stmts(else_body, out, mut_statics, writes_mut, has_arena);
             }
             Stmt::While { cond, body } => {
                 collect_expr(cond, out);
-                collect_stmts(body, out, mut_statics, writes_mut);
+                collect_stmts(body, out, mut_statics, writes_mut, has_arena);
             }
             Stmt::Loop { body } | Stmt::Unsafe(body) => {
-                collect_stmts(body, out, mut_statics, writes_mut);
+                collect_stmts(body, out, mut_statics, writes_mut, has_arena);
             }
             Stmt::Arena { size_bytes, body, .. } => {
+                *has_arena = true;
                 collect_expr(size_bytes, out);
-                collect_stmts(body, out, mut_statics, writes_mut);
+                collect_stmts(body, out, mut_statics, writes_mut, has_arena);
             }
             Stmt::For { start, end, body, .. } => {
                 collect_expr(start, out);
                 collect_expr(end, out);
-                collect_stmts(body, out, mut_statics, writes_mut);
+                collect_stmts(body, out, mut_statics, writes_mut, has_arena);
             }
             Stmt::Match { expr, arms } => {
                 collect_expr(expr, out);
                 for a in arms {
                     if let crate::Pattern::Literal(ref p) = a.pat { collect_expr(p, out); }
                     if let Some(ref g) = a.guard { collect_expr(g, out); }
-                    collect_stmts(&a.body, out, mut_statics, writes_mut);
+                    collect_stmts(&a.body, out, mut_statics, writes_mut, has_arena);
                 }
             }
             Stmt::Return(Some(e)) => collect_expr(e, out),
@@ -494,13 +560,15 @@ fn collect_expr(expr: &Expr, out: &mut Vec<String>) {
                 if let Some(ref g) = a.guard { collect_expr(g, out); }
                 let dummy: HashSet<&str> = HashSet::new();
                 let mut w = false;
-                collect_stmts(&a.body, out, &dummy, &mut w);
+                let mut ha = false;
+                collect_stmts(&a.body, out, &dummy, &mut w, &mut ha);
             }
         }
         Expr::Closure { body, .. } => {
             let dummy: HashSet<&str> = HashSet::new();
             let mut w = false;
-            collect_stmts(body, out, &dummy, &mut w);
+            let mut ha = false;
+            collect_stmts(body, out, &dummy, &mut w, &mut ha);
         }
         Expr::ArrayLit(items) => {
             for it in items { collect_expr(it, out); }

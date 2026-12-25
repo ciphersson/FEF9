@@ -119,6 +119,7 @@ pub struct BorrowChecker {
     param_names: HashSet<String>,
     fn_locals: HashSet<String>,
     local_arrays: HashSet<String>,
+    active_arenas: HashSet<String>,
     local_borrows: HashMap<String, String>,
     loop_outer_owned: Vec<HashSet<String>>,
     fn_ret_types: HashMap<String, TypeExpr>,
@@ -144,6 +145,7 @@ impl BorrowChecker {
             param_names: HashSet::new(),
             fn_locals: HashSet::new(),
             local_arrays: HashSet::new(),
+            active_arenas: HashSet::new(),
             local_borrows: HashMap::new(),
             loop_outer_owned: Vec::new(),
             fn_ret_types: HashMap::new(),
@@ -301,15 +303,23 @@ impl BorrowChecker {
     fn is_owned_struct_ty(&self, ty: &TypeExpr) -> bool {
         match ty {
             TypeExpr::Named(sn) => {
+                if sn == "ArenaBytes" || sn == "ArenaRef" || sn.starts_with("ArenaRef__") {
+                    return false;
+                }
                 self.struct_names.contains(sn)
                     || sn == "String"
                     || sn.starts_with("Vec__")
                     || sn.starts_with("HashMap__")
                     || sn.starts_with("Box__")
+                    || sn.starts_with("Arena__")
+                    || sn == "ByteArena"
             }
             TypeExpr::Generic { name, .. } => {
+                if matches!(name.as_str(), "ArenaRef" | "ArenaBytes") {
+                    return false;
+                }
                 self.struct_names.contains(name)
-                    || matches!(name.as_str(), "Vec" | "HashMap" | "Box")
+                    || matches!(name.as_str(), "Vec" | "HashMap" | "Box" | "Arena")
             }
             _ => false,
         }
@@ -330,6 +340,7 @@ impl BorrowChecker {
             self.param_names.clear();
             self.fn_locals.clear();
             self.local_arrays.clear();
+            self.active_arenas.clear();
             self.local_borrows.clear();
             self.loop_outer_owned.clear();
             self.scope_depth = 0;
@@ -411,11 +422,20 @@ impl BorrowChecker {
             }
             Expr::Ident(v) => self.local_borrows.get(v).cloned(),
             Expr::MethodCall { receiver, method, .. }
-                if matches!(method.as_str(), "as_str" | "as_slice") =>
+                if matches!(method.as_str(), "as_str" | "as_slice" | "slice") =>
             {
                 if let Some(place) = borrow_place(receiver) {
                     let root = root_var(&place);
                     if self.fn_locals.contains(root) {
+                        return Some(root.to_string());
+                    }
+                }
+                None
+            }
+            Expr::MethodCall { receiver, method, .. } if method == "alloc" => {
+                if let Some(place) = borrow_place(receiver) {
+                    let root = root_var(&place);
+                    if self.active_arenas.contains(root) {
                         return Some(root.to_string());
                     }
                 }
@@ -514,6 +534,9 @@ impl BorrowChecker {
     }
 
     fn expire_dead_loans(&mut self, remaining: &[Stmt]) {
+        if self.loans.is_empty() {
+            return;
+        }
         let cur_depth = self.scope_depth;
         let in_loop = !self.loop_outer_owned.is_empty();
         self.loans.retain(|l| match &l.holder {
@@ -538,7 +561,11 @@ impl BorrowChecker {
                     self.check_expr_borrows(value);
                     let is_struct_val = match (ty, value) {
                         (Some(t), _) => self.is_owned_struct_ty(t),
-                        (None, Expr::StructLit { name: sn, .. }) => self.struct_names.contains(sn),
+                        (None, Expr::StructLit { name: sn, .. }) => {
+                            !matches!(sn.as_str(), "ArenaRef" | "ArenaBytes")
+                                && !sn.starts_with("ArenaRef__")
+                                && self.struct_names.contains(sn)
+                        }
                         (None, Expr::Ident(src)) => self.owned_structs.contains(src),
                         (None, Expr::Call { callee, .. }) => self
                             .fn_ret_types
@@ -549,6 +576,8 @@ impl BorrowChecker {
                                     || callee.starts_with("Vec__")
                                     || callee.starts_with("HashMap__")
                                     || callee.starts_with("Box__")
+                                    || callee.starts_with("Arena__")
+                                    || callee.starts_with("ByteArena__")
                             }),
                         (None, Expr::MethodCall { method, .. }) => {
                             matches!(method.as_str(), "to_json" | "clone_handle")
@@ -597,7 +626,7 @@ impl BorrowChecker {
                             }
                         }
                     } else if let Expr::MethodCall { receiver, method, .. } = value {
-                        if matches!(method.as_str(), "as_str" | "as_slice" | "as_cstr" | "as_ptr") {
+                        if matches!(method.as_str(), "as_str" | "as_slice" | "as_cstr" | "as_ptr" | "slice") {
                             if let Some(place) = borrow_place(receiver) {
                                 let _ = self.borrow_with_holder(
                                     &place,
@@ -685,8 +714,21 @@ impl BorrowChecker {
                 Stmt::Loop { body } => {
                     self.check_loop_body(body);
                 }
-                Stmt::Unsafe(body) | Stmt::Arena { body, .. } => {
+                Stmt::Unsafe(body) => {
                     self.check_block(body);
+                }
+                Stmt::Arena { name, body, .. } => {
+                    let had = self.active_arenas.contains(name);
+                    let had_local = self.fn_locals.contains(name);
+                    self.active_arenas.insert(name.clone());
+                    self.fn_locals.insert(name.clone());
+                    self.check_block(body);
+                    if !had {
+                        self.active_arenas.remove(name);
+                    }
+                    if !had_local {
+                        self.fn_locals.remove(name);
+                    }
                 }
                 Stmt::For { var, start, end, body } => {
                     self.check_expr_borrows(start);
@@ -824,10 +866,17 @@ impl BorrowChecker {
                         | "clear"
                         | "pop"
                         | "set"
+                        | "set_checked"
                         | "insert"
                         | "remove"
                         | "grow"
                         | "drop"
+                        | "reset"
+                        | "alloc"
+                        | "try_alloc"
+                        | "alloc_bytes"
+                        | "write_u8"
+                        | "write_u8_checked"
                 ) {
                     if let Some(place) = borrow_place(receiver) {
                         if self.loans.iter().any(|l| places_conflict(&l.place, &place)) {

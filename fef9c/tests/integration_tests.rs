@@ -4988,3 +4988,1574 @@ pub fn main() -> i32
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn phase4_json_parser_robustness_limits_and_fuzz() {
+    use fef9c::reflection::json_derive_helpers_source;
+
+    // 0. Ensure helper source itself parses cleanly with zero errors
+    let (_hp, h_diags) = parse_source(json_derive_helpers_source());
+    assert!(
+        h_diags.iter().all(|d| d.severity != "error"),
+        "json_derive_helpers_source parse errors: {:?}",
+        h_diags
+    );
+
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase4_json");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let test_src = r#"module test::phase4_json
+use std::json
+
+@json
+struct User {
+    id: i64,
+    name: String,
+    active: bool
+}
+
+@json
+struct Metrics {
+    score: f64,
+    small: u8,
+    tiny: i8,
+    bigu: u64,
+    ok: bool
+}
+
+fn check_user_err(label: &str, raw: &str, expect_code: i32) -> i32
+    effects [alloc, io]
+{
+    let r = User::from_json(raw)
+    match r {
+        Ok(u) => {
+            print_str("FAIL_ACCEPTED ")
+            print_str_slice(label)
+            print_str(" id=")
+            print_i64(u.id)
+            return 1
+        }
+        Err(e) => {
+            if e != expect_code {
+                print_str("FAIL_CODE ")
+                print_str_slice(label)
+                print_str(" got=")
+                print_i64(e as i64)
+                print_str(" want=")
+                print_i64(expect_code as i64)
+                return 1
+            }
+            return 0
+        }
+    }
+}
+
+fn check_metrics_err(label: &str, raw: &str, expect_code: i32) -> i32
+    effects [alloc, io]
+{
+    let r = Metrics::from_json(raw)
+    match r {
+        Ok(_) => {
+            print_str("FAIL_METRICS_ACCEPTED ")
+            println_str_slice(label)
+            return 1
+        }
+        Err(e) => {
+            if e != expect_code {
+                print_str("FAIL_METRICS_CODE ")
+                print_str_slice(label)
+                print_str(" got=")
+                print_i64(e as i64)
+                print_str(" want=")
+                print_i64(expect_code as i64)
+                return 1
+            }
+            return 0
+        }
+    }
+}
+
+fn make_bytes_case(prefix: &str, b0: u8, b1: u8, b2: u8, b3: u8, nbytes: i64, suffix: &str) -> String
+    effects [alloc]
+{
+    let mut s = String::from(prefix)
+    if nbytes >= 1 { s.push_byte(b0) }
+    if nbytes >= 2 { s.push_byte(b1) }
+    if nbytes >= 3 { s.push_byte(b2) }
+    if nbytes >= 4 { s.push_byte(b3) }
+    s.push_str(suffix)
+    return s
+}
+
+fn make_nested_user(depth_arrays: i64) -> String
+    effects [alloc]
+{
+    let mut s = String::from("{\"extra\":")
+    let mut i: i64 = 0
+    while i < depth_arrays {
+        s.push_byte(91)
+        i += 1
+    }
+    s.push_byte(48)
+    i = 0
+    while i < depth_arrays {
+        s.push_byte(93)
+        i += 1
+    }
+    s.push_str(",\"id\":7,\"name\":\"d\",\"active\":true}")
+    return s
+}
+
+fn make_nested_brackets(depth: i64) -> String
+    effects [alloc]
+{
+    let mut s = String::with_capacity(depth * 2 + 2)
+    let mut i: i64 = 0
+    while i < depth {
+        s.push_byte(91)
+        i += 1
+    }
+    s.push_byte(48)
+    i = 0
+    while i < depth {
+        s.push_byte(93)
+        i += 1
+    }
+    return s
+}
+
+fn xorshift64(state: u64) -> u64
+    effects [no_alloc]
+{
+    let mut x = state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    return x
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut fails: i32 = 0
+
+    // 1. All 11 previously reproduced failing cases
+    fails += check_user_err("trailing_data", "{\"id\":7,\"name\":\"a\",\"active\":true} GARBAGE", 9)
+    fails += check_user_err("duplicate_key", "{\"id\":7,\"id\":99,\"name\":\"a\",\"active\":true}", 7)
+    fails += check_user_err("bad_escape", "{\"id\":7,\"name\":\"\\q\",\"active\":true}", 3)
+    fails += check_user_err("lone_surrogate", "{\"id\":7,\"name\":\"\\uD800\",\"active\":true}", 3)
+    fails += check_user_err("huge_i64_overflow", "{\"id\":99999999999999999999999,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("trailing_comma", "{\"id\":7,\"name\":\"a\",\"active\":true,}", 6)
+    fails += check_user_err("missing_comma", "{\"id\":7 \"name\":\"a\" \"active\":true}", 6)
+    let nu = User::from_json("{\"extra\":{\"x\":1,\"y\":2},\"id\":7,\"name\":\"ok\",\"active\":true}")
+    match nu {
+        Ok(u) => {
+            if u.id != 7 || !u.active || !u.name.eq_str("ok") {
+                println_str("FAIL nested_unknown_obj_value")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL nested_unknown_obj_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+    fails += check_user_err("malformed_unknown", "{\"extra\":not_json,\"id\":7,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("control_char_in_str", "{\"id\":7,\"name\":\"a\nb\",\"active\":true}", 3)
+    let bad_utf8 = make_bytes_case("{\"id\":7,\"name\":\"", 0xFF, 0xFE, 0, 0, 2, "\",\"active\":true}")
+    fails += check_user_err("invalid_utf8", bad_utf8.as_str(), 3)
+
+    // 2. Additional adversarial cases
+    fails += check_user_err("unterminated_str", "{\"id\":7,\"name\":\"abc", 3)
+    fails += check_user_err("truncated_escape", "{\"id\":7,\"name\":\"\\", 3)
+    fails += check_user_err("truncated_obj", "{\"id\":7", 2)
+    fails += check_user_err("truncated_arr", "{\"extra\":[1,2", 2)
+    fails += check_user_err("empty", "", 1)
+    fails += check_user_err("ws_only", "   \n\t ", 1)
+    fails += check_user_err("non_obj_root_arr", "[1,2,3]", 1)
+    fails += check_user_err("non_obj_root_num", "42", 1)
+    fails += check_user_err("leading_comma", "{,\"id\":7}", 6)
+    fails += check_user_err("double_comma", "{\"id\":7,,\"active\":true}", 6)
+    fails += check_user_err("missing_colon", "{\"id\" 7}", 4)
+    fails += check_user_err("leading_zero_pos", "{\"id\":01,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("leading_zero_neg", "{\"id\":-01,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("plus_sign", "{\"id\":+7,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("i64_max_plus1", "{\"id\":9223372036854775808,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("i64_min_minus1", "{\"id\":-9223372036854775809,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("int_suffix", "{\"id\":7abc,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("int_frac", "{\"id\":7.5,\"name\":\"a\",\"active\":true}", 5)
+    fails += check_user_err("bool_suffix", "{\"id\":7,\"name\":\"a\",\"active\":trueX}", 5)
+    fails += check_user_err("dup_key_escaped", "{\"id\":1,\"\\u0069d\":2,\"name\":\"a\",\"active\":true}", 7)
+    fails += check_user_err("nested_dup_key", "{\"extra\":{\"k\":1,\"k\":2},\"id\":7,\"name\":\"a\",\"active\":true}", 7)
+    fails += check_user_err("lone_low_surr", "{\"id\":7,\"name\":\"\\uDC00\",\"active\":true}", 3)
+    fails += check_user_err("reversed_surr", "{\"id\":7,\"name\":\"\\uDC00\\uD800\",\"active\":true}", 3)
+    fails += check_user_err("bad_hex_u", "{\"id\":7,\"name\":\"\\u123G\",\"active\":true}", 3)
+    fails += check_user_err("short_u", "{\"id\":7,\"name\":\"\\u12\",\"active\":true}", 3)
+    let overlong = make_bytes_case("{\"id\":7,\"name\":\"", 0xC0, 0xAF, 0, 0, 2, "\",\"active\":true}")
+    fails += check_user_err("overlong_utf8", overlong.as_str(), 3)
+    let overlong3 = make_bytes_case("{\"id\":7,\"name\":\"", 0xE0, 0x80, 0xAF, 0, 3, "\",\"active\":true}")
+    fails += check_user_err("overlong3_utf8", overlong3.as_str(), 3)
+    let utf8_surr = make_bytes_case("{\"id\":7,\"name\":\"", 0xED, 0xA0, 0x80, 0, 3, "\",\"active\":true}")
+    fails += check_user_err("utf8_surrogate", utf8_surr.as_str(), 3)
+    let over_max_cp = make_bytes_case("{\"id\":7,\"name\":\"", 0xF4, 0x90, 0x80, 0x80, 4, "\",\"active\":true}")
+    fails += check_user_err("utf8_gt_10ffff", over_max_cp.as_str(), 3)
+
+    // 3. Metrics: f64 scientific notation & narrow integer bounds
+    let m_ok = Metrics::from_json("{\"score\":-1.25e-2,\"small\":255,\"tiny\":-128,\"bigu\":9223372036854775807,\"ok\":true}")
+    match m_ok {
+        Ok(m) => {
+            if m.small != 255 || m.tiny != -128 || !m.ok {
+                println_str("FAIL metrics_ok_vals")
+                fails += 1
+            }
+            if m.score > -0.0124 || m.score < -0.0126 {
+                println_str("FAIL metrics_score_neg")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL metrics_ok_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+    let m_pos_exp = Metrics::from_json("{\"score\":3.5E+1,\"small\":0,\"tiny\":127,\"bigu\":0,\"ok\":false}")
+    match m_pos_exp {
+        Ok(m) => {
+            if m.score < 34.9 || m.score > 35.1 || m.tiny != 127 || m.ok {
+                println_str("FAIL metrics_pos_exp_vals")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL metrics_pos_exp_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+    fails += check_metrics_err("f64_trail_dot", "{\"score\":1.,\"small\":0,\"tiny\":0,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("f64_empty_exp", "{\"score\":1e,\"small\":0,\"tiny\":0,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("f64_overflow", "{\"score\":1e400,\"small\":0,\"tiny\":0,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("f64_leading_zero", "{\"score\":01.5,\"small\":0,\"tiny\":0,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("u8_overflow", "{\"score\":0,\"small\":256,\"tiny\":0,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("i8_underflow", "{\"score\":0,\"small\":0,\"tiny\":-129,\"bigu\":0,\"ok\":false}", 5)
+    fails += check_metrics_err("u64_negative", "{\"score\":0,\"small\":0,\"tiny\":0,\"bigu\":-1,\"ok\":false}", 5)
+
+    // 4. Valid boundary cases: i64::MAX, i64::MIN, sibling objects with same key, surrogate pair
+    let max_r = User::from_json("{\"id\":9223372036854775807,\"name\":\"max\",\"active\":false}")
+    match max_r {
+        Ok(u) => {
+            if u.id != 9223372036854775807 {
+                println_str("FAIL i64_max")
+                fails += 1
+            }
+        }
+        Err(_) => {
+            println_str("FAIL i64_max_err")
+            fails += 1
+        }
+    }
+    let min_expected: i64 = (-9223372036854775807) - 1
+    let min_r = User::from_json("{\"id\":-9223372036854775808,\"name\":\"min\",\"active\":true}")
+    match min_r {
+        Ok(u) => {
+            if u.id != min_expected {
+                println_str("FAIL i64_min")
+                fails += 1
+            }
+        }
+        Err(_) => {
+            println_str("FAIL i64_min_err")
+            fails += 1
+        }
+    }
+    let sib_r = User::from_json("{\"extra\":[{\"k\":1},{\"k\":2}],\"id\":7,\"name\":\"sib\",\"active\":true}")
+    match sib_r {
+        Ok(u) => {
+            if u.id != 7 || !u.name.eq_str("sib") {
+                println_str("FAIL sibling_keys")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL sibling_keys_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+    let surr_r = User::from_json("{\"id\":7,\"name\":\"\\uD83D\\uDE00\",\"active\":true}")
+    match surr_r {
+        Ok(u) => {
+            let s = u.name.as_str()
+            if s.len != 4 || s[0] != 0xF0 || s[1] != 0x9F || s[2] != 0x98 || s[3] != 0x80 {
+                println_str("FAIL surrogate_pair_utf8")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL surrogate_pair_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+
+    // 5. Known-good roundtrip including control chars and escaped quotes
+    let mut orig_name = String::from("Ada \"Lovelace\"")
+    orig_name.push_byte(8)
+    orig_name.push_byte(12)
+    orig_name.push_byte(10)
+    orig_name.push_byte(13)
+    orig_name.push_byte(9)
+    orig_name.push_byte(1)
+    orig_name.push_byte(31)
+    orig_name.push_byte(0xC3)
+    orig_name.push_byte(0xA9)
+    let orig = User { id: 7, name: orig_name, active: true }
+    let encoded = orig.to_json()
+    let mut expected_enc = String::from("{\"id\":7,\"name\":\"Ada \\\"Lovelace\\\"\\b\\f\\n\\r\\t\\u0001\\u001f")
+    expected_enc.push_byte(0xC3)
+    expected_enc.push_byte(0xA9)
+    expected_enc.push_str("\",\"active\":true}")
+    if !encoded.eq(&expected_enc) {
+        println_str("FAIL roundtrip_ctrl_encoded")
+        fails += 1
+    }
+    let rt = User::from_json(encoded.as_str())
+    match rt {
+        Ok(u2) => {
+            if u2.id != 7 || !u2.active || !u2.name.eq(&orig.name) {
+                println_str("FAIL roundtrip_ctrl_utf8")
+                fails += 1
+            }
+        }
+        Err(e) => {
+            print_str("FAIL roundtrip_ctrl_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+
+    // 6. Documented limits: depth 64 accepted, depth 65 & 500 rejected (Err(8)), 16 MiB + 1 rejected (Err(10))
+    let d63 = make_nested_user(63)
+    let d63_r = User::from_json(d63.as_str())
+    match d63_r {
+        Ok(u) => {
+            if u.id != 7 { fails += 1 }
+        }
+        Err(e) => {
+            print_str("FAIL depth64_user_err=")
+            print_i64(e as i64)
+            fails += 1
+        }
+    }
+    let d64 = make_nested_user(64)
+    fails += check_user_err("depth65_user", d64.as_str(), 8)
+    let d500 = make_nested_user(500)
+    fails += check_user_err("depth500_user", d500.as_str(), 8)
+
+    let huge_ptr = alloc_bytes(16777217)
+    unsafe { ptr_write_u8(huge_ptr, 0, 123) }
+    let huge_slice = str_slice_from_raw(huge_ptr, 16777217)
+    fails += check_user_err("huge_input_user", huge_slice, 10)
+    if json_validate(huge_slice) != 10 {
+        println_str("FAIL huge_input_std")
+        fails += 1
+    }
+    unsafe { free_bytes(huge_ptr) }
+
+    // 7. std::json verification
+    if json_max_depth() != 64 || json_max_input_bytes() != 16777216 {
+        println_str("FAIL std_json_limits")
+        fails += 1
+    }
+    let b64 = make_nested_brackets(64)
+    let b65 = make_nested_brackets(65)
+    let b500 = make_nested_brackets(500)
+    if json_validate(b64.as_str()) != 0 {
+        println_str("FAIL std_depth64")
+        fails += 1
+    }
+    if json_validate(b65.as_str()) != 8 {
+        println_str("FAIL std_depth65")
+        fails += 1
+    }
+    if json_validate(b500.as_str()) != 8 {
+        println_str("FAIL std_depth500")
+        fails += 1
+    }
+    if json_validate("{\"a\":[1,2,3],\"b\":true,\"c\":null,\"d\":\"\\uD83D\\uDE00\"}") != 0 {
+        println_str("FAIL std_valid")
+        fails += 1
+    }
+    if json_validate("{\"a\":1} trailing") != 9 {
+        println_str("FAIL std_trailing")
+        fails += 1
+    }
+    if json_validate(bad_utf8.as_str()) != 3 {
+        println_str("FAIL std_bad_utf8")
+        fails += 1
+    }
+    if json_validate("{\"a\":1,}") != 6 {
+        println_str("FAIL std_trailing_comma")
+        fails += 1
+    }
+    let mut parsed_i: i64 = 0
+    let s_max: &str = "9223372036854775807"
+    if json_parse_i64(s_max.ptr, s_max.len, 0, &mut parsed_i) != s_max.len || parsed_i != 9223372036854775807 {
+        println_str("FAIL std_parse_max")
+        fails += 1
+    }
+    let s_min: &str = "-9223372036854775808"
+    if json_parse_i64(s_min.ptr, s_min.len, 0, &mut parsed_i) != s_min.len || parsed_i != min_expected {
+        println_str("FAIL std_parse_min")
+        fails += 1
+    }
+    let s_ovf: &str = "9223372036854775808"
+    if json_parse_i64(s_ovf.ptr, s_ovf.len, 0, &mut parsed_i) != -1 {
+        println_str("FAIL std_parse_ovf")
+        fails += 1
+    }
+    let s_lz: &str = "01"
+    if json_parse_i64(s_lz.ptr, s_lz.len, 0, &mut parsed_i) != -1 {
+        println_str("FAIL std_parse_lz")
+        fails += 1
+    }
+    let s_sfx: &str = "12x"
+    if json_parse_i64(s_sfx.ptr, s_sfx.len, 0, &mut parsed_i) != -1 {
+        println_str("FAIL std_parse_sfx")
+        fails += 1
+    }
+    let s_bad_esc: &str = "\"\\q\""
+    if json_skip_string(s_bad_esc.ptr, s_bad_esc.len, 0) != -1 {
+        println_str("FAIL std_skip_bad_esc")
+        fails += 1
+    }
+
+    // 8. Deterministic seeded fuzz loop (500 mutated & random inputs)
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678
+    let mut fbuf = String::with_capacity(128)
+    let mut ok_count: i64 = 0
+    let mut err_count: i64 = 0
+    let mut iter: i64 = 0
+    while iter < 500 {
+        fbuf.clear()
+        let mode = iter % 4
+        if mode == 0 {
+            // Mutated valid JSON object
+            fbuf.push_str("{\"id\":7,\"name\":\"Ada\",\"active\":true}")
+            seed = xorshift64(seed)
+            let mut m: i64 = 0
+            while m < 3 {
+                seed = xorshift64(seed)
+                let pos = (seed % (fbuf.len() as u64)) as i64
+                seed = xorshift64(seed)
+                let b = (seed & 0xFF) as u8
+                unsafe { ptr_write_u8(fbuf.data, pos, b) }
+                m += 1
+            }
+        } else {
+            // Structured token soup / raw bytes
+            seed = xorshift64(seed)
+            let flen = ((seed % 64) + 1) as i64
+            let mut j: i64 = 0
+            while j < flen {
+                seed = xorshift64(seed)
+                let pick = (seed % 16) as i32
+                if pick == 0 { fbuf.push_byte(123) }
+                else if pick == 1 { fbuf.push_byte(125) }
+                else if pick == 2 { fbuf.push_byte(91) }
+                else if pick == 3 { fbuf.push_byte(93) }
+                else if pick == 4 { fbuf.push_byte(34) }
+                else if pick == 5 { fbuf.push_byte(92) }
+                else if pick == 6 { fbuf.push_byte(58) }
+                else if pick == 7 { fbuf.push_byte(44) }
+                else if pick == 8 { fbuf.push_byte(117) }
+                else if pick == 9 { fbuf.push_byte(48) }
+                else if pick == 10 { fbuf.push_byte(45) }
+                else if pick == 11 { fbuf.push_byte(101) }
+                else {
+                    seed = xorshift64(seed)
+                    fbuf.push_byte((seed & 0xFF) as u8)
+                }
+                j += 1
+            }
+        }
+        let vr = json_validate(fbuf.as_str())
+        if vr < 0 || vr > 10 {
+            println_str("FAIL fuzz_std_code")
+            fails += 1
+        }
+        let ur = User::from_json(fbuf.as_str())
+        match ur {
+            Ok(_) => { ok_count += 1 }
+            Err(e) => {
+                if e < 1 || e > 10 {
+                    println_str("FAIL fuzz_user_code")
+                    fails += 1
+                }
+                err_count += 1
+            }
+        }
+        iter += 1
+    }
+
+    if ok_count + err_count != 500 {
+        println_str("FAIL fuzz_count")
+        fails += 1
+    }
+    print_str("FAILS=")
+    print_i64(fails as i64)
+    println_str("PHASE4_OK")
+    if fails != 0 { return 1 }
+    return 0
+}
+"#;
+
+    let tf = tmp.join("p4_json.fef9");
+    fs::write(&tf, test_src).unwrap();
+    let expected = "FAILS=0\nPHASE4_OK\n";
+
+    for (label, extra) in [
+        ("ub", vec!["--check-ub"]),
+        ("debug", vec![]),
+        ("release", vec!["--release"]),
+    ] {
+        let exe = tmp.join(format!("p4_json_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&tf);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build phase4");
+        assert!(
+            b.status.success(),
+            "{} build failed:\n{}\n{}",
+            label,
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+
+        let r = Command::new(&exe).output().expect("run phase4");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(
+            r.status.code(),
+            Some(0),
+            "{} exit={:?}\nstdout={}\nstderr={}",
+            label,
+            r.status.code(),
+            stdout,
+            stderr
+        );
+        assert!(stderr.is_empty(), "{} stderr={}", label, stderr);
+        assert_eq!(stdout, expected, "{} stdout mismatch", label);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase5_safe_arena_api_alignment_reset_borrowck_and_ub() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase5_arena");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Compile-time safety checks (`fef9c check --format=json`)
+    let neg_checks: &[(&str, &str, &str)] = &[
+        (
+            "slice_use_after_reset_arena",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut a: Arena<i64> = Arena::<i64>::with_capacity(8)\n    let _ = a.alloc(10)\n    let sl = a.as_slice()\n    a.reset()\n    let _x = sl[0]\n    return 0\n}\n",
+            "E0402",
+        ),
+        (
+            "slice_use_after_reset_byte_arena",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut ba = ByteArena::with_capacity(64)\n    if let Some(h) = ba.alloc_bytes(8, 8) {\n        let sl = ba.slice(h)\n        ba.reset()\n        let _x = sl[0]\n    }\n    return 0\n}\n",
+            "E0402",
+        ),
+        (
+            "use_after_move_arena",
+            "use std::arena\npub fn take(x: Arena<i64>) -> i64 effects [no_alloc] { return x.len() }\npub fn main() -> i32 effects [alloc] {\n    let a: Arena<i64> = Arena::<i64>::with_capacity(4)\n    let _ = take(a)\n    let _n = a.len()\n    return 0\n}\n",
+            "E0403",
+        ),
+        (
+            "scoped_arena_escape",
+            "pub fn escape() -> ptr effects [alloc] {\n    arena pool(size: 1_kb) {\n        let p = pool.alloc(size: 16, align: 8)\n        return p\n    }\n    return u64_to_ptr(0)\n}\npub fn main() -> i32 effects [alloc] { let _x = escape(); return 0 }\n",
+            "E0404",
+        ),
+        (
+            "arena_droppable_get_rejected",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut a: Arena<String> = Arena::<String>::with_capacity(4)\n    let h = a.alloc(String::from(\"hi\"))\n    let _v = a.get(h)\n    return 0\n}\n",
+            "E0407",
+        ),
+        (
+            "arena_droppable_get_checked_rejected",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut a: Arena<String> = Arena::<String>::with_capacity(4)\n    let h = a.alloc(String::from(\"hi\"))\n    let _v = a.get_checked(h)\n    return 0\n}\n",
+            "E0407",
+        ),
+    ];
+
+    for (name, src, want_code) in neg_checks {
+        let f = tmp.join(format!("{}.fef9", name));
+        fs::write(&f, src).unwrap();
+        let o = Command::new(compiler)
+            .args(["check", f.to_str().unwrap(), "--format=json"])
+            .output()
+            .expect("check neg case");
+        assert!(!o.status.success(), "{}: expected failure with {}", name, want_code);
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let v: serde_json::Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|e| panic!("{}: bad json ({}): {}", name, e, stdout));
+        let found = v["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|err| err["code"] == *want_code);
+        assert!(found, "{}: expected {} in {}", name, want_code, stdout);
+    }
+
+    // 2. Scoped arena early-return leak fix IR assertion
+    let leak_src = "pub fn main() -> i32 effects [alloc] {\n    arena pool(size: 1_kb) {\n        return 0\n    }\n    return 0\n}\n";
+    let lf = tmp.join("p5_leak.fef9");
+    let lll = tmp.join("p5_leak.ll");
+    fs::write(&lf, leak_src).unwrap();
+    let ir_out = Command::new(compiler)
+        .args(["emit-ir", lf.to_str().unwrap(), "-o", lll.to_str().unwrap()])
+        .output()
+        .expect("emit-ir leak");
+    assert!(ir_out.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&ir_out.stderr));
+    let ir = fs::read_to_string(&lll).unwrap();
+    let ms = ir.find("define i32 @main(").expect("main IR");
+    let me = ir[ms..].find("\n}\n").map(|x| ms + x + 3).unwrap_or(ir.len());
+    let main_ir = &ir[ms..me];
+    assert!(main_ir.contains("call ptr @calloc("), "missing calloc in main IR:\n{}", main_ir);
+    assert!(main_ir.contains("call void @free("), "scoped arena early return must free backing buffer! IR:\n{}", main_ir);
+    let free_pos = main_ir.find("call void @free(").unwrap();
+    let ret_pos = main_ir.find("ret i32 ").unwrap();
+    assert!(free_pos < ret_pos, "free must run before ret i32! IR:\n{}", main_ir);
+
+    // 3. Deterministic runtime trap tests (exit code 102 + exact diagnostic message)
+    let trap_cases: &[(&str, &str, &str, &[&str])] = &[
+        (
+            "trap_get_checked_after_reset",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut a: Arena<i64> = Arena::<i64>::with_capacity(4)\n    let h = a.alloc(42)\n    a.reset()\n    let _ = a.get_checked(h)\n    return 0\n}\n",
+            "[ARENA E0707]",
+            &[],
+        ),
+        (
+            "trap_set_checked_after_reset",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut a: Arena<i64> = Arena::<i64>::with_capacity(4)\n    let h = a.alloc(42)\n    a.reset()\n    a.set_checked(h, 99)\n    return 0\n}\n",
+            "[ARENA E0707]",
+            &[],
+        ),
+        (
+            "trap_byte_read_after_reset",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut ba = ByteArena::with_capacity(64)\n    if let Some(h) = ba.alloc_bytes(8, 8) {\n        ba.reset()\n        let _ = ba.read_u8_checked(h, 0)\n    }\n    return 0\n}\n",
+            "[ARENA E0707]",
+            &[],
+        ),
+        (
+            "trap_byte_slice_after_reset",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let mut ba = ByteArena::with_capacity(64)\n    if let Some(h) = ba.alloc_bytes(8, 8) {\n        ba.reset()\n        let _s = ba.slice(h)\n    }\n    return 0\n}\n",
+            "[ARENA E0707]",
+            &[],
+        ),
+        (
+            "trap_bad_align_3",
+            "use std::arena\npub fn main() -> i32 effects [alloc] {\n    let _a: Arena<i64> = Arena::<i64>::with_capacity_aligned(8, 3)\n    return 0\n}\n",
+            "[ARENA E0708]",
+            &[],
+        ),
+        (
+            "trap_scoped_arena_overflow_ub",
+            "pub fn main() -> i32 effects [alloc] {\n    arena pool(size: 64) {\n        let _p1 = pool.alloc(size: 48, align: 8)\n        let _p2 = pool.alloc(size: 48, align: 8)\n    }\n    return 0\n}\n",
+            "[UB E0702]",
+            &["--check-ub"],
+        ),
+    ];
+
+    for (name, src, want_msg, forced_flags) in trap_cases {
+        let f = tmp.join(format!("{}.fef9", name));
+        fs::write(&f, src).unwrap();
+        let modes: Vec<(&str, Vec<&str>)> = if forced_flags.is_empty() {
+            vec![("ub", vec!["--check-ub"]), ("debug", vec![]), ("release", vec!["--release"])]
+        } else {
+            vec![("ub", forced_flags.to_vec())]
+        };
+        for (label, extra) in modes {
+            let exe = tmp.join(format!("{}_{}.exe", name, label));
+            let mut cmd = Command::new(compiler);
+            cmd.arg("build").arg(&f);
+            for a in extra {
+                cmd.arg(a);
+            }
+            cmd.arg("-o").arg(&exe);
+            let b = cmd.output().expect("build trap case");
+            assert!(
+                b.status.success(),
+                "{} ({}) build failed:\n{}\n{}",
+                name,
+                label,
+                String::from_utf8_lossy(&b.stdout),
+                String::from_utf8_lossy(&b.stderr)
+            );
+            let r = Command::new(&exe).output().expect("run trap case");
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&r.stdout),
+                String::from_utf8_lossy(&r.stderr)
+            );
+            assert_eq!(
+                r.status.code(),
+                Some(102),
+                "{} ({}): expected exit 102, got {:?}\nout={}",
+                name,
+                label,
+                r.status.code(),
+                combined
+            );
+            assert!(
+                combined.contains(want_msg),
+                "{} ({}): expected `{}` in `{}`",
+                name,
+                label,
+                want_msg,
+                combined
+            );
+        }
+    }
+
+    // 4. Full correctness stress across --check-ub, debug, and release (zero unsafe!)
+    let stress_src = r#"module test::phase5_safe_arena
+use std::arena
+
+struct Node {
+    left: ArenaRef<Node>,
+    right: ArenaRef<Node>
+}
+
+fn make_tree(pool: &mut Arena<Node>, depth: i64) -> ArenaRef<Node>
+    effects [alloc]
+{
+    let empty = Arena::<Node>::null_ref()
+    let h = pool.alloc(Node { left: empty, right: empty })
+    if depth > 0 {
+        let l = make_tree(pool, depth - 1)
+        let r = make_tree(pool, depth - 1)
+        pool.set_checked(h, Node { left: l, right: r })
+    }
+    return h
+}
+
+fn check_tree(pool: &Arena<Node>, h: ArenaRef<Node>) -> i64
+    effects [no_alloc]
+{
+    let n = pool.get_checked(h)
+    if n.left.is_null() {
+        return 1
+    }
+    return 1 + check_tree(pool, n.left) + check_tree(pool, n.right)
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut fails: i32 = 0
+
+    // A. Arena<i64> growth, try_alloc, set/get, reset generations
+    let mut a: Arena<i64> = Arena::<i64>::with_capacity(4)
+    let h0 = a.alloc(10)
+    let h1 = a.alloc(20)
+    let _h2 = a.alloc(30)
+    let _h3 = a.alloc(40)
+    if a.try_alloc(50).is_some() {
+        println_str("FAIL try_alloc_should_be_none")
+        fails += 1
+    }
+    let _h4 = a.alloc(50)
+    if a.generation() != 1 || a.len() != 5 {
+        println_str("FAIL gen_or_len_before_reset")
+        fails += 1
+    }
+    if a.get_checked(h0) != 10 || !a.set(h1, 200) || a.get_checked(h1) != 200 {
+        println_str("FAIL get_set")
+        fails += 1
+    }
+    a.set_checked(h0, 111)
+    if a.get_checked(h0) != 111 {
+        println_str("FAIL set_checked")
+        fails += 1
+    }
+    a.reset()
+    if a.generation() != 2 || a.len() != 0 || a.is_valid(h0) {
+        println_str("FAIL post_reset_meta")
+        fails += 1
+    }
+    if a.get(h0).is_some() || a.set(h0, 999) {
+        println_str("FAIL stale_handle_accepted")
+        fails += 1
+    }
+    let hn = a.alloc(777)
+    if a.get_checked(hn) != 777 {
+        println_str("FAIL reuse_after_reset")
+        fails += 1
+    }
+    a.reset()
+    if a.generation() != 3 {
+        println_str("FAIL gen_3")
+        fails += 1
+    }
+
+    // B. Alignment guarantees (64-byte and 256-byte)
+    let mut a64: Arena<u8> = Arena::<u8>::with_capacity_aligned(16, 64)
+    for i in 0..16 {
+        let h = a64.alloc(i as u8)
+        let addr = a64.slot_addr(h)
+        if addr == 0 || (addr % 64) != 0 {
+            println_str("FAIL align_64")
+            fails += 1
+        }
+    }
+    let mut a256: Arena<u8> = Arena::<u8>::with_capacity_aligned(8, 256)
+    for i in 0..8 {
+        let h = a256.alloc(i as u8)
+        let addr = a256.slot_addr(h)
+        if addr == 0 || (addr % 256) != 0 {
+            println_str("FAIL align_256")
+            fails += 1
+        }
+    }
+
+    // C. Droppable Arena<String> reset and reuse
+    let mut sa: Arena<String> = Arena::<String>::with_capacity(4)
+    for i in 0..32 {
+        let mut s = String::from("item_")
+        s.push_i64(i)
+        let _ = sa.alloc(s)
+    }
+    let sslice = sa.as_slice()
+    if sslice.len != 32 || !sslice[0].eq_str("item_0") || !sslice[31].eq_str("item_31") {
+        println_str("FAIL arena_string_slice")
+        fails += 1
+    }
+    sa.reset()
+    for i in 0..16 {
+        let mut s = String::from("re_")
+        s.push_i64(i)
+        let _ = sa.alloc(s)
+    }
+    if sa.len() != 16 {
+        println_str("FAIL arena_string_reuse")
+        fails += 1
+    }
+
+    // D. ByteArena alignment, OOM returns None (never wraps), slice, reset
+    let mut ba = ByteArena::with_capacity(128)
+    let b1 = ba.alloc_bytes(1, 1)
+    let b8 = ba.alloc_bytes(8, 8)
+    let b16 = ba.alloc_bytes(16, 16)
+    let b64 = ba.alloc_bytes(64, 64)
+    match b1 {
+        Some(h) => {
+            if !ba.write_u8(h, 0, 42) || ba.read_u8_checked(h, 0) != 42 {
+                println_str("FAIL ba_b1")
+                fails += 1
+            }
+            if ba.alloc_bytes(1, 1).is_some() {
+                println_str("FAIL ba_oom_wrap")
+                fails += 1
+            }
+            ba.reset()
+            if ba.read_u8(h, 0).is_some() || ba.write_u8(h, 0, 7) {
+                println_str("FAIL ba_stale")
+                fails += 1
+            }
+        }
+        None => {
+            println_str("FAIL ba_b1_none")
+            fails += 1
+        }
+    }
+    match b8 {
+        Some(_) => {}
+        None => { fails += 1 }
+    }
+    match b16 {
+        Some(_) => {}
+        None => { fails += 1 }
+    }
+    match b64 {
+        Some(_) => {}
+        None => { fails += 1 }
+    }
+    if let Some(h2) = ba.alloc_bytes(64, 64) {
+        if (ba.addr(h2) % 64) != 0 {
+            println_str("FAIL ba_align64_after_reset")
+            fails += 1
+        }
+        ba.write_u8_checked(h2, 0, 99)
+        let bsl = ba.slice(h2)
+        if bsl.len != 64 || bsl[0] != 99 {
+            println_str("FAIL ba_slice")
+            fails += 1
+        }
+    } else {
+        println_str("FAIL ba_reuse_none")
+        fails += 1
+    }
+
+    // E. Recursive binary tree (depth 10 -> 2047 nodes) with zero unsafe
+    let mut tree_pool: Arena<Node> = Arena::<Node>::with_capacity(2048)
+    let root = make_tree(&mut tree_pool, 10)
+    let chk = check_tree(&tree_pool, root)
+    if chk != 2047 {
+        println_str("FAIL tree_chk")
+        fails += 1
+    }
+
+    print_str("FAILS=")
+    print_i64(fails as i64)
+    print_str("TREE=")
+    print_i64(chk)
+    println_str("PHASE5_OK")
+    if fails != 0 { return 1 }
+    return 0
+}
+"#;
+
+    let sf = tmp.join("p5_stress.fef9");
+    fs::write(&sf, stress_src).unwrap();
+    let expected = "FAILS=0\nTREE=2047\nPHASE5_OK\n";
+
+    for (label, extra) in [
+        ("ub", vec!["--check-ub"]),
+        ("debug", vec![]),
+        ("release", vec!["--release"]),
+    ] {
+        let exe = tmp.join(format!("p5_stress_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&sf);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build stress");
+        assert!(
+            b.status.success(),
+            "{} build failed:\n{}\n{}",
+            label,
+            String::from_utf8_lossy(&b.stdout),
+            String::from_utf8_lossy(&b.stderr)
+        );
+        let r = Command::new(&exe).output().expect("run stress");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(
+            r.status.code(),
+            Some(0),
+            "{} exit={:?}\nstdout={}\nstderr={}",
+            label,
+            r.status.code(),
+            stdout,
+            stderr
+        );
+        assert!(stderr.is_empty(), "{} stderr={}", label, stderr);
+        assert_eq!(stdout, expected, "{} stdout mismatch", label);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn security_v101_exploit_audit_effects_slice_bounds_drop_and_raw_unsafe() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_v101_security");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. CLI SemVer patch check
+    let vout = Command::new(compiler).arg("--version").output().expect("--version");
+    assert!(vout.status.success());
+    assert_eq!(String::from_utf8_lossy(&vout.stdout).trim(), format!("fef9c {}", env!("CARGO_PKG_VERSION")));
+
+    // 2. Compile-time effect & raw-unsafe enforcement (even inside unsafe { })
+    let neg_cases: &[(&str, &str, &str)] = &[
+        (
+            "pure_unsafe_println",
+            "pub pure fn bypass() -> i64 effects [no_alloc] {\n    unsafe { println_str(\"pwn\") }\n    return 0\n}\npub fn main() -> i32 effects [no_alloc] { let _ = bypass(); return 0 }\n",
+            "E0504",
+        ),
+        (
+            "no_alloc_unsafe_alloc_bytes",
+            "pub fn bad() -> i64 effects [no_alloc] {\n    unsafe { let p = alloc_bytes(16); free_bytes(p) }\n    return 0\n}\npub fn main() -> i32 effects [no_alloc] { let _ = bad(); return 0 }\n",
+            "E0503",
+        ),
+        (
+            "no_alloc_arena_stmt",
+            "pub fn bad() -> i64 effects [no_alloc] {\n    arena pool(size: 64) { let _ = pool.alloc(size: 8, align: 8) }\n    return 0\n}\npub fn main() -> i32 effects [no_alloc] { let _ = bad(); return 0 }\n",
+            "E0503",
+        ),
+        (
+            "no_io_unsafe_println",
+            "pub fn bad() effects [no_io] {\n    unsafe { println_str(\"nope\") }\n}\npub fn main() -> i32 effects [no_io] { bad(); return 0 }\n",
+            "E0503",
+        ),
+        (
+            "raw_ptr_read_f32_no_unsafe",
+            "pub fn main() -> i32 effects [alloc] {\n    let p = alloc_bytes(16)\n    let _x = ptr_read_f32(p, 0)\n    free_bytes(p)\n    return 0\n}\n",
+            "E0901",
+        ),
+        (
+            "raw_ptr_read_generic_no_unsafe",
+            "pub fn main() -> i32 effects [alloc] {\n    let p = alloc_bytes(16)\n    let _x: i64 = ptr_read::<i64>(p, 0)\n    free_bytes(p)\n    return 0\n}\n",
+            "E0901",
+        ),
+        (
+            "mutate_while_overlapping_slices_live",
+            "pub fn main() -> i32 effects [alloc] {\n    let mut v: Vec<i64> = Vec::<i64>::new()\n    v.push(1)\n    v.push(2)\n    let s1 = v.as_slice()\n    let s2 = v.as_slice()\n    v.push(3)\n    let _ = s1[0] + s2[0]\n    return 0\n}\n",
+            "E0402",
+        ),
+    ];
+    for (name, src, want_code) in neg_cases {
+        let f = tmp.join(format!("{}.fef9", name));
+        fs::write(&f, src).unwrap();
+        let o = Command::new(compiler)
+            .args(["check", f.to_str().unwrap(), "--format=json"])
+            .output()
+            .expect("check v101 neg");
+        assert!(!o.status.success(), "{}: expected failure with {}", name, want_code);
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let v: serde_json::Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|e| panic!("{}: bad json ({}): {}", name, e, stdout));
+        let hit = v["errors"].as_array().unwrap().iter().any(|e| e["code"] == *want_code);
+        assert!(hit, "{}: expected {} in {}", name, want_code, stdout);
+    }
+
+    // 3. Unconditional slice bounds trapping in debug, release, AND --check-ub
+    let slice_traps: &[(&str, &str)] = &[
+        (
+            "slice_str_oob_hi",
+            "pub fn main() -> i32 effects [no_alloc, io] {\n    let s: &str = \"Hello\"\n    let bad = s[2..999]\n    print_i64(bad.len)\n    return 0\n}\n",
+        ),
+        (
+            "slice_arr_reversed",
+            "pub fn main() -> i32 effects [no_alloc, io] {\n    let arr: i64[5] = [1, 2, 3, 4, 5]\n    let bad = arr[4..1]\n    print_i64(bad.len)\n    return 0\n}\n",
+        ),
+        (
+            "slice_str_neg_lo",
+            "pub fn main() -> i32 effects [no_alloc, io] {\n    let s: &str = \"Hello\"\n    let bad = s[-1..2]\n    print_i64(bad.len)\n    return 0\n}\n",
+        ),
+    ];
+    for (name, src) in slice_traps {
+        let f = tmp.join(format!("{}.fef9", name));
+        fs::write(&f, src).unwrap();
+        for (label, extra) in [
+            ("debug", vec![]),
+            ("release", vec!["--release"]),
+            ("ub", vec!["--check-ub"]),
+        ] {
+            let exe = tmp.join(format!("{}_{}.exe", name, label));
+            let mut cmd = Command::new(compiler);
+            cmd.arg("build").arg(&f);
+            for a in extra {
+                cmd.arg(a);
+            }
+            cmd.arg("-o").arg(&exe);
+            let b = cmd.output().expect("build slice trap");
+            assert!(b.status.success(), "{} ({}) build failed: {}", name, label, String::from_utf8_lossy(&b.stderr));
+            let r = Command::new(&exe).output().expect("run slice trap");
+            let combined = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+            assert_eq!(r.status.code(), Some(102), "{} ({}) expected exit 102, got {:?}\nout={}", name, label, r.status.code(), combined);
+            assert!(combined.contains("[UB E0702]"), "{} ({}) missing [UB E0702] in {}", name, label, combined);
+        }
+    }
+
+    // 4. Custom impl Drop field teardown IR + runtime (Wrapper drops inner String),
+    //    Vec<String>::set overwrite drop, HashMap signed keys, overlapping read slices
+    let rt_src = r#"module test::v101_rt
+struct Wrapper {
+    inner: String
+}
+impl Drop for Wrapper {
+    pub fn drop(&mut self) effects [io] {
+        println_str("WRAPPER_DROP")
+    }
+}
+pub fn main() -> i32 effects [alloc, io] {
+    let w = Wrapper { inner: String::from("owned") }
+    print_i64(w.inner.len())
+
+    let mut vs: Vec<String> = Vec::<String>::new()
+    vs.push(String::from("old_value_long_enough"))
+    vs.set(0, String::from("new_value"))
+    let vsl = vs.as_slice()
+    println_str_slice(vsl[0].as_str())
+
+    let mut hm: HashMap<i64, i32> = HashMap::<i64, i32>::new()
+    hm.insert(1, 1)
+    hm.insert(10, 10)
+    hm.insert(100, 100)
+    hm.insert(-1, 1)
+    hm.insert(-10, 10)
+    hm.insert(-100, 100)
+    let sum = (hm.get(1).unwrap_or(-1)
+        + hm.get(10).unwrap_or(-1)
+        + hm.get(100).unwrap_or(-1)
+        + hm.get(-1).unwrap_or(-1)
+        + hm.get(-10).unwrap_or(-1)
+        + hm.get(-100).unwrap_or(-1)) as i64
+    print_i64(sum)
+
+    let arr: i64[5] = [1, 2, 3, 4, 5]
+    let s1 = arr[0..3]
+    let s2 = arr[1..4]
+    print_i64(s1[1] + s2[0])
+    println_str("V101_OK")
+    return 0
+}
+"#;
+    let rf = tmp.join("v101_rt.fef9");
+    let rll = tmp.join("v101_rt.ll");
+    fs::write(&rf, rt_src).unwrap();
+    let ir_out = Command::new(compiler)
+        .args(["emit-ir", rf.to_str().unwrap(), "-o", rll.to_str().unwrap()])
+        .output()
+        .expect("emit-ir v101_rt");
+    assert!(ir_out.status.success());
+    let ir = fs::read_to_string(&rll).unwrap();
+    let ms = ir.find("define i32 @main(").expect("main IR");
+    let me = ir[ms..].find("\n}\n").map(|x| ms + x + 3).unwrap_or(ir.len());
+    let main_ir = &ir[ms..me];
+    let w_pos = main_ir.find("call void @Wrapper__drop(").expect("Wrapper__drop call");
+    let s_pos = main_ir[w_pos..].find("call void @String__drop(").expect("inner String__drop after Wrapper__drop");
+    assert!(s_pos > 0, "inner String__drop must follow Wrapper__drop");
+
+    let expected = "5\nnew_value\n222\n4\nV101_OK\nWRAPPER_DROP\n";
+    for (label, extra) in [
+        ("ub", vec!["--check-ub"]),
+        ("debug", vec![]),
+        ("release", vec!["--release"]),
+    ] {
+        let exe = tmp.join(format!("v101_rt_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&rf);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build v101_rt");
+        assert!(b.status.success(), "{} build failed: {}", label, String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&exe).output().expect("run v101_rt");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(r.status.code(), Some(0), "{} exit={:?} out={} err={}", label, r.status.code(), stdout, stderr);
+        assert!(stderr.is_empty(), "{} stderr={}", label, stderr);
+        assert_eq!(stdout, expected, "{} stdout mismatch", label);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase6_cpu_feature_dispatch_cpuid_fallbacks_and_disassembly() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase6_cpu_dispatch");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src = r#"module test::phase6_cpu
+pub fn main() -> i32 effects [alloc, io] {
+    let tier = cpu_dispatch_tier()
+    print_str("TIER=")
+    print_i64(tier as i64)
+
+    // 16x16 matmul_f64 & matmul_f64_colmajor
+    let n1: i64 = 16
+    let a1 = alloc_bytes(n1 * n1 * 8)
+    let b1 = alloc_bytes(n1 * n1 * 8)
+    let c1 = alloc_bytes(n1 * n1 * 8)
+    let d1 = alloc_bytes(n1 * n1 * 8)
+    unsafe {
+        for i in 0..(n1 * n1) {
+            ptr_write_f64(a1, i, ((i % 7) + 1) as f64)
+            ptr_write_f64(b1, i, ((i % 5) + 1) as f64)
+        }
+    }
+    matmul_f64(a1, b1, c1, n1)
+    matmul_f64_colmajor(a1, b1, d1, n1)
+    let mut s1: f64 = 0.0
+    let mut s2: f64 = 0.0
+    unsafe {
+        for i in 0..(n1 * n1) {
+            s1 = s1 + ptr_read_f64(c1, i)
+            s2 = s2 + ptr_read_f64(d1, i)
+        }
+    }
+    print_str("F64_16=")
+    print_i64(s1 as i64)
+    print_str("F64CM_16=")
+    print_i64(s2 as i64)
+
+    // Odd 13x13 matmul_f64
+    let n2: i64 = 13
+    let a2 = alloc_bytes(n2 * n2 * 8)
+    let b2 = alloc_bytes(n2 * n2 * 8)
+    let c2 = alloc_bytes(n2 * n2 * 8)
+    unsafe {
+        for i in 0..(n2 * n2) {
+            ptr_write_f64(a2, i, ((i % 3) + 1) as f64)
+            ptr_write_f64(b2, i, ((i % 4) + 1) as f64)
+        }
+    }
+    matmul_f64(a2, b2, c2, n2)
+    let mut s3: f64 = 0.0
+    unsafe {
+        for i in 0..(n2 * n2) {
+            s3 = s3 + ptr_read_f64(c2, i)
+        }
+    }
+    print_str("F64_13=")
+    print_i64(s3 as i64)
+
+    // 16x16 and odd 13x13 matmul_f32
+    let af1 = alloc_bytes(n1 * n1 * 4)
+    let bf1 = alloc_bytes(n1 * n1 * 4)
+    let cf1 = alloc_bytes(n1 * n1 * 4)
+    unsafe {
+        for i in 0..(n1 * n1) {
+            ptr_write_f32(af1, i, ((i % 7) + 1) as f32)
+            ptr_write_f32(bf1, i, ((i % 5) + 1) as f32)
+        }
+    }
+    matmul_f32(af1, bf1, cf1, n1)
+    let mut sf1: f64 = 0.0
+    unsafe {
+        for i in 0..(n1 * n1) {
+            sf1 = sf1 + (ptr_read_f32(cf1, i) as f64)
+        }
+    }
+    print_str("F32_16=")
+    print_i64(sf1 as i64)
+
+    let af2 = alloc_bytes(n2 * n2 * 4)
+    let bf2 = alloc_bytes(n2 * n2 * 4)
+    let cf2 = alloc_bytes(n2 * n2 * 4)
+    unsafe {
+        for i in 0..(n2 * n2) {
+            ptr_write_f32(af2, i, ((i % 3) + 1) as f32)
+            ptr_write_f32(bf2, i, ((i % 4) + 1) as f32)
+        }
+    }
+    matmul_f32(af2, bf2, cf2, n2)
+    let mut sf2: f64 = 0.0
+    unsafe {
+        for i in 0..(n2 * n2) {
+            sf2 = sf2 + (ptr_read_f32(cf2, i) as f64)
+        }
+    }
+    print_str("F32_13=")
+    print_i64(sf2 as i64)
+
+    let fma_v = fma(2.0, 3.0, 4.0)
+    let fma32_v = fma_f32(2.0f32, 3.0f32, 4.0f32)
+    print_str("FMA=")
+    print_i64((fma_v as i64) + (fma32_v as i64))
+
+    unsafe {
+        free_bytes(a1)
+        free_bytes(b1)
+        free_bytes(c1)
+        free_bytes(d1)
+        free_bytes(a2)
+        free_bytes(b2)
+        free_bytes(c2)
+        free_bytes(af1)
+        free_bytes(bf1)
+        free_bytes(cf1)
+        free_bytes(af2)
+        free_bytes(bf2)
+        free_bytes(cf2)
+    }
+    return 0
+}
+"#;
+    let src_path = tmp.join("p6.fef9");
+    fs::write(&src_path, src).unwrap();
+
+    // 1. Build portable release AND debug binaries and verify all 3 forced tiers + auto-detect
+    let mut ref_body: Option<String> = None;
+    for (mode_lbl, rel) in [("debug", false), ("release", true)] {
+        let exe = tmp.join(format!("p6_{}.exe", mode_lbl));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&src_path);
+        if rel {
+            cmd.arg("--release");
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build p6");
+        assert!(b.status.success(), "{} build failed:\n{}", mode_lbl, String::from_utf8_lossy(&b.stderr));
+
+        for (env_val, expect_tier) in [
+            (None, None),
+            (Some("sse2"), Some(0)),
+            (Some("avx"), Some(1)),
+            (Some("avx2_fma"), Some(2)),
+        ] {
+            let mut rcmd = Command::new(&exe);
+            rcmd.env_remove("FEF9_FORCE_CPU_TIER");
+            if let Some(ev) = env_val {
+                rcmd.env("FEF9_FORCE_CPU_TIER", ev);
+            }
+            let r = rcmd.output().expect("run p6");
+            let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+            let stderr = String::from_utf8_lossy(&r.stderr);
+            assert_eq!(r.status.code(), Some(0), "{} {:?} exit={:?} out={} err={}", mode_lbl, env_val, r.status.code(), stdout, stderr);
+            assert!(stderr.is_empty(), "{} {:?} stderr={}", mode_lbl, env_val, stderr);
+            let mut lines = stdout.lines();
+            let tier_line = lines.next().expect("TIER line");
+            let tier_num: i32 = tier_line.strip_prefix("TIER=").expect("TIER=").parse().expect("tier int");
+            if let Some(wt) = expect_tier {
+                assert_eq!(tier_num, wt, "{} {:?}: expected tier {}", mode_lbl, env_val, wt);
+            } else {
+                assert!((0..=2).contains(&tier_num), "auto tier out of range: {}", tier_num);
+            }
+            let body = lines.collect::<Vec<_>>().join("\n");
+            if let Some(ref rb) = ref_body {
+                assert_eq!(&body, rb, "{} {:?} checksum mismatch!", mode_lbl, env_val);
+            } else {
+                ref_body = Some(body);
+            }
+        }
+    }
+
+    // 2. Machine-code disassembly proof via llvm-objdump -d on portable --release .obj
+    let ir_path = tmp.join("p6_obj.ll");
+    let obj_path = tmp.join("p6_obj.obj");
+    let eo = Command::new(compiler)
+        .args(["emit-ir", src_path.to_str().unwrap(), "-o", ir_path.to_str().unwrap()])
+        .output()
+        .expect("emit-ir p6");
+    assert!(eo.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&eo.stderr));
+    fef9c::driver::compile_ir_to_obj(&ir_path, &obj_path, "x86_64-pc-windows-msvc", CompileMode::Managed, true, false)
+        .expect("compile_ir_to_obj portable release");
+
+    let objdump = fef9c::driver::find_llvm_tool("llvm-objdump");
+    let dis_out = Command::new(&objdump).args(["-d", obj_path.to_str().unwrap()]).output().expect("llvm-objdump");
+    assert!(dis_out.status.success(), "llvm-objdump failed: {}", String::from_utf8_lossy(&dis_out.stderr));
+    let dis_text = String::from_utf8_lossy(&dis_out.stdout);
+
+    // Split disassembly by function header `<name>:`
+    let mut funcs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_buf = String::new();
+    for line in dis_text.lines() {
+        if line.ends_with(">:") {
+            if let Some(prev) = cur_name.take() {
+                funcs.insert(prev, std::mem::take(&mut cur_buf));
+            }
+            if let Some(start) = line.rfind('<') {
+                cur_name = Some(line[start + 1..line.len() - 2].to_string());
+            }
+        } else if cur_name.is_some() {
+            cur_buf.push_str(line);
+            cur_buf.push('\n');
+        }
+    }
+    if let Some(prev) = cur_name {
+        funcs.insert(prev, cur_buf);
+    }
+
+    let get_fn = |name: &str| -> &str {
+        funcs.get(name).map(String::as_str).unwrap_or_else(|| {
+            panic!("missing symbol `{}` in objdump; found={:?}", name, funcs.keys().collect::<Vec<_>>())
+        })
+    };
+
+    let main_asm = get_fn("main");
+    let tier_asm = get_fn("__fef9_cpu_tier");
+    for (fname, asm) in [("main", main_asm), ("__fef9_cpu_tier", tier_asm)] {
+        for bad in ["%ymm", "%zmm", "vfmadd", "vfmsub", "vfnmadd"] {
+            assert!(!asm.contains(bad), "{} must not contain `{}`!\n{}", fname, bad, asm);
+        }
+    }
+    assert!(tier_asm.contains("cpuid"), "__fef9_cpu_tier must contain cpuid!\n{}", tier_asm);
+    assert!(tier_asm.contains("xgetbv"), "__fef9_cpu_tier must contain xgetbv!\n{}", tier_asm);
+
+    for sse_fn in ["__fef9_matmul_f64_sse2", "__fef9_matmul_f32_sse2"] {
+        let asm = get_fn(sse_fn);
+        for bad in ["%ymm", "%zmm", "vfmadd", "vmulpd", "vmulps", "vaddpd", "vaddps"] {
+            assert!(!asm.contains(bad), "{} must not contain `{}`!\n{}", sse_fn, bad, asm);
+        }
+    }
+    for avx_fn in ["__fef9_matmul_f64_avx", "__fef9_matmul_f32_avx"] {
+        let asm = get_fn(avx_fn);
+        assert!(asm.contains("%ymm"), "{} must use AVX1 256-bit ymm!\n{}", avx_fn, asm);
+        for bad in ["vfmadd", "vfmsub", "vfnmadd", "%zmm", "vpbroadcast", "vpermq", "vpermpd"] {
+            assert!(!asm.contains(bad), "{} must be Sandy Bridge AVX1-safe (no `{}`)!\n{}", avx_fn, bad, asm);
+        }
+    }
+    for avx2_fn in ["__fef9_matmul_f64_avx2_fma", "__fef9_matmul_f32_avx2_fma"] {
+        let asm = get_fn(avx2_fn);
+        assert!(asm.contains("%ymm") && asm.contains("vfmadd"), "{} must emit AVX2+FMA ymm/vfmadd!\n{}", avx2_fn, asm);
+    }
+
+    // 3. Explicit --target-cpu=sandybridge (Intel i5-2400S) build & run
+    let sb_exe = tmp.join("p6_sandybridge.exe");
+    let sb_b = Command::new(compiler)
+        .args(["build", src_path.to_str().unwrap(), "--release", "--target-cpu=sandybridge", "-o", sb_exe.to_str().unwrap()])
+        .output()
+        .expect("build sandybridge");
+    assert!(sb_b.status.success(), "sandybridge build failed: {}", String::from_utf8_lossy(&sb_b.stderr));
+    for (ev, wt) in [("avx", "TIER=1"), ("sse2", "TIER=0")] {
+        let r = Command::new(&sb_exe).env("FEF9_FORCE_CPU_TIER", ev).output().expect("run sandybridge");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        assert_eq!(r.status.code(), Some(0));
+        assert!(r.stderr.is_empty());
+        assert!(stdout.starts_with(&format!("{}\n", wt)), "sandybridge {} out={}", ev, stdout);
+        assert_eq!(stdout.lines().skip(1).collect::<Vec<_>>().join("\n"), *ref_body.as_ref().unwrap());
+    }
+
+    // 4. Non-x86 ARM64 isolation check
+    let arm_ll = tmp.join("p6_arm64.ll");
+    let ae = Command::new(compiler)
+        .args(["emit-ir", src_path.to_str().unwrap(), "--target=aarch64-unknown-linux-gnu", "-o", arm_ll.to_str().unwrap()])
+        .output()
+        .expect("emit-ir arm64");
+    assert!(ae.status.success(), "arm64 emit-ir failed: {}", String::from_utf8_lossy(&ae.stderr));
+    let arm_ir = fs::read_to_string(&arm_ll).unwrap();
+    for bad in ["cpuid", "0x0f, 0x01, 0xd0", "+avx2", "+fma"] {
+        assert!(!arm_ir.contains(bad), "arm64 IR must not contain `{}`", bad);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn phase7_scaling_dce_ssa_params_and_profile_phases() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_phase7_scaling");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. DCE semantic preservation: 500 unused private fns eliminated, live transitive chain,
+    //    private fn-ptr callback, and private struct Drop all preserved.
+    let mut dce_src = String::from("module test::phase7_dce\n");
+    for i in 0..500 {
+        dce_src.push_str(&format!("fn dead_{}(x: i64) -> i64 effects [no_alloc] {{ return x + {} }}\n", i, i));
+    }
+    dce_src.push_str(
+        r#"struct Secret { v: i64 }
+impl Drop for Secret {
+    pub fn drop(&mut self) effects [io] {
+        println_str("SECRET_DROPPED")
+    }
+}
+fn priv_b(x: i64) -> i64 effects [no_alloc] { return x + 7 }
+fn priv_a(x: i64) -> i64 effects [no_alloc] { return priv_b(x) * 2 }
+fn priv_cb(x: i64) -> i64 effects [no_alloc] { return x + 1 }
+fn call_fp(f: fn(i64) -> i64, x: i64) -> i64 effects [no_alloc] { return f(x) }
+pub fn pub_entry(x: i64) -> i64 effects [no_alloc] { return priv_a(x) }
+fn ssa_add(a: i64, b: i64) -> i64 effects [no_alloc] { return a + b }
+fn ssa_mut(a: i64) -> i64 effects [no_alloc] {
+    let mut b = a
+    b = b + 5
+    return b
+}
+fn ssa_addr(x: i64) -> i64 effects [no_alloc] {
+    let p = &x
+    unsafe { return *p + 1 }
+}
+pub fn main() -> i32 effects [no_alloc, io] {
+    let s = Secret { v: 10 }
+    print_i64(pub_entry(s.v))
+    print_i64(call_fp(priv_cb, 41))
+    print_i64(ssa_add(3, 4))
+    print_i64(ssa_mut(10))
+    print_i64(ssa_addr(99))
+    println_str("PHASE7_OK")
+    return 0
+}
+"#,
+    );
+    let df = tmp.join("p7_dce.fef9");
+    let dll = tmp.join("p7_dce.ll");
+    fs::write(&df, &dce_src).unwrap();
+    let eir = Command::new(compiler)
+        .args(["emit-ir", df.to_str().unwrap(), "-o", dll.to_str().unwrap()])
+        .output()
+        .expect("emit-ir p7_dce");
+    assert!(eir.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&eir.stderr));
+    let ir = fs::read_to_string(&dll).unwrap();
+    assert!(!ir.contains("@dead_"), "dead private functions must be eliminated before LLVM!");
+    assert!(ir.contains("@priv_a(") && ir.contains("@priv_b("), "transitive private helpers must remain");
+    assert!(ir.contains("@priv_cb("), "private callback passed as fn ptr must remain");
+    assert!(ir.contains("@Secret__drop("), "Drop method on reachable struct must remain");
+    assert!(ir.contains("define internal i64 @ssa_add(i64 %arg.a, i64 %arg.b)"), "immutable scalar fn header");
+    let sa_start = ir.find("define internal i64 @ssa_add(").unwrap();
+    let sa_end = ir[sa_start..].find("\n}\n").map(|x| sa_start + x + 3).unwrap();
+    let sa_ir = &ir[sa_start..sa_end];
+    assert!(!sa_ir.contains("alloca i64"), "immutable scalar params must use SSA directly without alloca:\n{}", sa_ir);
+
+    let expected = "34\n42\n7\n15\n100\nPHASE7_OK\nSECRET_DROPPED\n";
+    for (label, extra) in [
+        ("debug", vec![]),
+        ("debug_g", vec!["-g"]),
+        ("release", vec!["--release"]),
+        ("ub", vec!["--check-ub"]),
+    ] {
+        let exe = tmp.join(format!("p7_dce_{}.exe", label));
+        let mut cmd = Command::new(compiler);
+        cmd.arg("build").arg(&df);
+        for a in extra {
+            cmd.arg(a);
+        }
+        cmd.arg("-o").arg(&exe);
+        let b = cmd.output().expect("build p7_dce");
+        assert!(b.status.success(), "{} build failed: {}", label, String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&exe).output().expect("run p7_dce");
+        let stdout = String::from_utf8_lossy(&r.stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert_eq!(r.status.code(), Some(0), "{} exit={:?} out={} err={}", label, r.status.code(), stdout, stderr);
+        assert!(stderr.is_empty(), "{} stderr={}", label, stderr);
+        assert_eq!(stdout, expected, "{} stdout mismatch", label);
+    }
+
+    // 2. Dead private function with a type error MUST still fail `fef9c check`
+    let bad_dead = tmp.join("p7_bad_dead.fef9");
+    fs::write(&bad_dead, "fn broken() -> i64 effects [no_alloc] { return \"bad\" }\npub fn main() -> i32 effects [no_alloc] { return 0 }\n").unwrap();
+    let bo = Command::new(compiler).args(["check", bad_dead.to_str().unwrap()]).output().unwrap();
+    assert!(!bo.status.success(), "type errors in dead private functions must still be reported!");
+
+    // 3. --profile-phases JSON verification on a 1,000-function module
+    let mut prof_src = String::from("module test::phase7_prof\n");
+    for i in 0..1000 {
+        prof_src.push_str(&format!("fn f_{}(x: i64) -> i64 effects [no_alloc] {{ return x + {} }}\n", i, i % 97));
+    }
+    prof_src.push_str("pub fn main() -> i32 effects [no_alloc] { if f_0(1) == 1 { return 0 }; return 1 }\n");
+    let pf = tmp.join("p7_prof.fef9");
+    let pexe = tmp.join("p7_prof.exe");
+    fs::write(&pf, &prof_src).unwrap();
+    let po = Command::new(compiler)
+        .args(["build", pf.to_str().unwrap(), "--release", "--profile-phases", "-o", pexe.to_str().unwrap()])
+        .output()
+        .expect("build --profile-phases");
+    assert!(po.status.success(), "profile build failed: {}", String::from_utf8_lossy(&po.stderr));
+    let stderr = String::from_utf8_lossy(&po.stderr);
+    let pline = stderr.lines().find(|l| l.starts_with("[profile-phases] ")).expect("missing [profile-phases] line");
+    let pv: serde_json::Value = serde_json::from_str(&pline["[profile-phases] ".len()..]).expect("valid profile json");
+    for key in [
+        "lex_ms", "parse_ms", "monomorph_ms", "typeck_ms", "effects_ms",
+        "borrowck_ms", "ffi_audit_ms", "codegen_ms", "llvm_opt_ms", "link_ms",
+        "total_ms", "ir_bytes", "fns_total", "fns_emitted",
+    ] {
+        assert!(pv.get(key).is_some(), "missing profile key `{}` in {}", key, pline);
+    }
+    assert_eq!(pv["fns_total"].as_u64(), Some(1001));
+    assert_eq!(pv["fns_emitted"].as_u64(), Some(2));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

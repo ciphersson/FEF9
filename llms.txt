@@ -11,7 +11,7 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 ## Language Specification & Conformance
 - [Formal Spec 1.0](spec/FEF9_SPEC_1.0.md): Normative specification covering lexical grammar, types, generics, effects, ownership, memory/FFI/UB, modules, and the full diagnostic registry.
 - [Conformance Runner](tests/conformance/run_conformance.py): Runs spec conformance tests against both Stage-0 (Rust) and Stage-2 (self-hosted FEF9) compilers.
-- [Security Fix Plan](SECURITY_FIX_PLAN.md): Tracked highest-risk-first security remediation checklist (Phases 1-3 complete).
+- [Security Fix Plan](SECURITY_FIX_PLAN.md): Tracked highest-risk-first security remediation checklist (Phases 1-7 + v1.0.1 audit complete).
 
 ## Compilers & Examples
 - [Stage-0 Compiler CLI](fef9c/src/main.rs): Rust-based LLVM 20 compiler driver (`check`, `lint`, `test`, `build`, `emit-ir`, `lsp`, package manager).
@@ -21,6 +21,7 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 - [Unbiased Benchmarks](benchmark_unbiased/RESULTS.md): 6-language benchmark methodology and results vs C++, Rust, Fortran, JavaScript, and Python.
 
 ## Standard Library Modules
+- [arena.fef9](fef9c/std/arena.fef9): Zero-`unsafe` generational `Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`.
 - [collections.fef9](fef9c/std/collections.fef9): `Box<T>`, `Vec<T>`, `HashMap<K, V>` with deterministic `Drop`.
 - [string.fef9](fef9c/std/string.fef9): Owned UTF-8 `String` with `Drop`.
 - [fs.fef9](fef9c/std/fs.fef9): Streaming `File` I/O, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`.

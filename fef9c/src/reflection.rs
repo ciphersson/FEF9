@@ -65,8 +65,77 @@ impl TypeRegistry {
 }
 
 /// Real pure-FEF9 JSON escaping/parsing helper routines injected once when any `@json` struct is present.
+///
+/// Documented parser limits and error codes (returned in `Result<T, i32>`):
+/// - `JSON_MAX_DEPTH = 64` (iterative fixed stack, zero recursion)
+/// - `JSON_MAX_INPUT_BYTES = 16777216` (16 MiB)
+/// - `0`: valid (internal skipper)
+/// - `1`: expected `{` / invalid root
+/// - `2`: unexpected EOF / unterminated object or array
+/// - `3`: invalid string (unterminated, control byte < 0x20, invalid UTF-8, bad escape, bad `\uXXXX`, lone surrogate)
+/// - `4`: expected `:` after object key
+/// - `5`: invalid field value (bad bool/null/number, leading zero, integer/float overflow or NaN/Inf, range error, invalid suffix)
+/// - `6`: malformed comma or missing delimiter (`{,}`, `,}`, `,,`, missing `,`)
+/// - `7`: duplicate object key (including decoded `\uXXXX` equivalents, top-level and nested objects)
+/// - `8`: nesting depth limit exceeded (`> 64`)
+/// - `9`: trailing non-whitespace data after root `}`
+/// - `10`: input size limit exceeded (`> 16 MiB` or negative length)
 pub fn json_derive_helpers_source() -> &'static str {
     r#"
+pub fn __fef9_json_is_delim(b: u8) -> bool
+    effects [no_alloc]
+{
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 125 || b == 93
+}
+
+pub fn __fef9_json_hex_val(b: u8) -> i32
+    effects [no_alloc]
+{
+    if b >= 48 && b <= 57 { return (b - 48) as i32 }
+    if b >= 65 && b <= 70 { return (b - 55) as i32 }
+    if b >= 97 && b <= 102 { return (b - 87) as i32 }
+    return -1
+}
+
+pub fn __fef9_json_hex_digit(v: u8) -> u8
+    effects [no_alloc]
+{
+    if v < 10 { return (48 + v) as u8 }
+    return (87 + v) as u8
+}
+
+pub fn __fef9_json_parse_hex4(raw: &str, pos: i64) -> i32
+    effects [no_alloc]
+{
+    if pos < 0 || pos + 4 > raw.len { return -1 }
+    let d0 = __fef9_json_hex_val(raw[pos])
+    let d1 = __fef9_json_hex_val(raw[pos + 1])
+    let d2 = __fef9_json_hex_val(raw[pos + 2])
+    let d3 = __fef9_json_hex_val(raw[pos + 3])
+    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1 }
+    return (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
+}
+
+pub fn __fef9_json_push_utf8(out: &mut String, cp: u32)
+    effects [alloc]
+{
+    if cp < 0x80 {
+        out.push_byte(cp as u8)
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)) as u8)
+        out.push_byte((0x80 | (cp & 0x3F)) as u8)
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)) as u8)
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        out.push_byte((0x80 | (cp & 0x3F)) as u8)
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)) as u8)
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)) as u8)
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)) as u8)
+        out.push_byte((0x80 | (cp & 0x3F)) as u8)
+    }
+}
+
 pub fn __fef9_json_push_escaped(out: &mut String, s: &str)
     effects [alloc]
 {
@@ -80,6 +149,12 @@ pub fn __fef9_json_push_escaped(out: &mut String, s: &str)
         } else if b == 92 {
             out.push_byte(92)
             out.push_byte(92)
+        } else if b == 8 {
+            out.push_byte(92)
+            out.push_byte(98)
+        } else if b == 12 {
+            out.push_byte(92)
+            out.push_byte(102)
         } else if b == 10 {
             out.push_byte(92)
             out.push_byte(110)
@@ -89,6 +164,13 @@ pub fn __fef9_json_push_escaped(out: &mut String, s: &str)
         } else if b == 9 {
             out.push_byte(92)
             out.push_byte(116)
+        } else if b < 32 {
+            out.push_byte(92)
+            out.push_byte(117)
+            out.push_byte(48)
+            out.push_byte(48)
+            out.push_byte(__fef9_json_hex_digit((b >> 4) & 0x0F))
+            out.push_byte(__fef9_json_hex_digit(b & 0x0F))
         } else {
             out.push_byte(b)
         }
@@ -127,20 +209,96 @@ pub fn __fef9_json_read_string(raw: &str, pos_ptr: *mut i64, out: &mut String) -
             unsafe { *pos_ptr = i }
             return true
         }
+        if b < 32 {
+            return false
+        }
         if b == 92 {
             i += 1
             if i >= raw.len { return false }
             let esc = raw[i]
-            if esc == 34 { out.push_byte(34) }
-            else if esc == 92 { out.push_byte(92) }
-            else if esc == 110 { out.push_byte(10) }
-            else if esc == 114 { out.push_byte(13) }
-            else if esc == 116 { out.push_byte(9) }
-            else { out.push_byte(esc) }
-            i += 1
-        } else {
+            if esc == 34 {
+                out.push_byte(34)
+                i += 1
+            } else if esc == 92 {
+                out.push_byte(92)
+                i += 1
+            } else if esc == 47 {
+                out.push_byte(47)
+                i += 1
+            } else if esc == 98 {
+                out.push_byte(8)
+                i += 1
+            } else if esc == 102 {
+                out.push_byte(12)
+                i += 1
+            } else if esc == 110 {
+                out.push_byte(10)
+                i += 1
+            } else if esc == 114 {
+                out.push_byte(13)
+                i += 1
+            } else if esc == 116 {
+                out.push_byte(9)
+                i += 1
+            } else if esc == 117 {
+                let u1 = __fef9_json_parse_hex4(raw, i + 1)
+                if u1 < 0 { return false }
+                i += 5
+                if u1 >= 0xDC00 && u1 <= 0xDFFF {
+                    return false
+                }
+                if u1 >= 0xD800 && u1 <= 0xDBFF {
+                    if i + 6 > raw.len { return false }
+                    if raw[i] != 92 || raw[i + 1] != 117 { return false }
+                    let u2 = __fef9_json_parse_hex4(raw, i + 2)
+                    if u2 < 0xDC00 || u2 > 0xDFFF { return false }
+                    i += 6
+                    let hi = (u1 - 0xD800) as u32
+                    let lo = (u2 - 0xDC00) as u32
+                    let cp = 0x10000 + (hi << 10) + lo
+                    __fef9_json_push_utf8(out, cp)
+                } else {
+                    __fef9_json_push_utf8(out, u1 as u32)
+                }
+            } else {
+                return false
+            }
+        } else if b < 0x80 {
             out.push_byte(b)
             i += 1
+        } else if b >= 0xC2 && b <= 0xDF {
+            if i + 1 >= raw.len { return false }
+            let b1 = raw[i + 1]
+            if (b1 & 0xC0) != 0x80 { return false }
+            out.push_byte(b)
+            out.push_byte(b1)
+            i += 2
+        } else if b >= 0xE0 && b <= 0xEF {
+            if i + 2 >= raw.len { return false }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 { return false }
+            if b == 0xE0 && b1 < 0xA0 { return false }
+            if b == 0xED && b1 >= 0xA0 { return false }
+            out.push_byte(b)
+            out.push_byte(b1)
+            out.push_byte(b2)
+            i += 3
+        } else if b >= 0xF0 && b <= 0xF4 {
+            if i + 3 >= raw.len { return false }
+            let b1 = raw[i + 1]
+            let b2 = raw[i + 2]
+            let b3 = raw[i + 3]
+            if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 { return false }
+            if b == 0xF0 && b1 < 0x90 { return false }
+            if b == 0xF4 && b1 >= 0x90 { return false }
+            out.push_byte(b)
+            out.push_byte(b1)
+            out.push_byte(b2)
+            out.push_byte(b3)
+            i += 4
+        } else {
+            return false
         }
     }
     return false
@@ -156,18 +314,41 @@ pub fn __fef9_json_read_i64(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) -> 
         neg = true
         i += 1
     }
-    let start = i
-    let mut val: i64 = 0
-    while i < raw.len {
-        let b = raw[i]
-        if b >= 48 && b <= 57 {
-            val = val * 10 + (b - 48) as i64
-            i += 1
-        } else {
-            break
-        }
+    if i >= raw.len {
+        unsafe { *ok_ptr = false }
+        return 0
     }
-    if i == start {
+    let max_pos: u64 = 9223372036854775807 as u64
+    let mut limit: u64 = max_pos
+    if neg { limit = max_pos + 1 }
+    let mut acc: u64 = 0
+    let c0 = raw[i]
+    if c0 == 48 {
+        i += 1
+        if i < raw.len && raw[i] >= 48 && raw[i] <= 57 {
+            unsafe { *ok_ptr = false }
+            return 0
+        }
+    } else if c0 >= 49 && c0 <= 57 {
+        while i < raw.len {
+            let b = raw[i]
+            if b >= 48 && b <= 57 {
+                let d = (b - 48) as u64
+                if acc > (limit - d) / 10 {
+                    unsafe { *ok_ptr = false }
+                    return 0
+                }
+                acc = acc * 10 + d
+                i += 1
+            } else {
+                break
+            }
+        }
+    } else {
+        unsafe { *ok_ptr = false }
+        return 0
+    }
+    if i < raw.len && !__fef9_json_is_delim(raw[i]) {
         unsafe { *ok_ptr = false }
         return 0
     }
@@ -175,8 +356,13 @@ pub fn __fef9_json_read_i64(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) -> 
         *pos_ptr = i
         *ok_ptr = true
     }
-    if neg { return 0 - val }
-    return val
+    if neg {
+        if acc == max_pos + 1 {
+            return (-9223372036854775807) - 1
+        }
+        return 0 - (acc as i64)
+    }
+    return acc as i64
 }
 
 pub fn __fef9_json_read_f64(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) -> f64
@@ -189,19 +375,39 @@ pub fn __fef9_json_read_f64(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) -> 
         neg = true
         i += 1
     }
-    let start = i
+    if i >= raw.len {
+        unsafe { *ok_ptr = false }
+        return 0.0
+    }
     let mut val: f64 = 0.0
-    while i < raw.len {
-        let b = raw[i]
-        if b >= 48 && b <= 57 {
-            val = val * 10.0 + (b - 48) as f64
-            i += 1
-        } else {
-            break
+    let c0 = raw[i]
+    if c0 == 48 {
+        i += 1
+        if i < raw.len && raw[i] >= 48 && raw[i] <= 57 {
+            unsafe { *ok_ptr = false }
+            return 0.0
         }
+    } else if c0 >= 49 && c0 <= 57 {
+        while i < raw.len {
+            let b = raw[i]
+            if b >= 48 && b <= 57 {
+                val = val * 10.0 + (b - 48) as f64
+                if val > 1.7976931348623157e308 || val < -1.7976931348623157e308 || !(val == val) {
+                    unsafe { *ok_ptr = false }
+                    return 0.0
+                }
+                i += 1
+            } else {
+                break
+            }
+        }
+    } else {
+        unsafe { *ok_ptr = false }
+        return 0.0
     }
     if i < raw.len && raw[i] == 46 {
         i += 1
+        let fstart = i
         let mut frac: f64 = 0.1
         while i < raw.len {
             let b = raw[i]
@@ -213,8 +419,56 @@ pub fn __fef9_json_read_f64(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) -> 
                 break
             }
         }
+        if i == fstart {
+            unsafe { *ok_ptr = false }
+            return 0.0
+        }
     }
-    if i == start {
+    if i < raw.len && (raw[i] == 101 || raw[i] == 69) {
+        i += 1
+        let mut exp_neg = false
+        if i < raw.len && raw[i] == 45 {
+            exp_neg = true
+            i += 1
+        } else if i < raw.len && raw[i] == 43 {
+            i += 1
+        }
+        let estart = i
+        let mut exp_val: i64 = 0
+        while i < raw.len {
+            let b = raw[i]
+            if b >= 48 && b <= 57 {
+                if exp_val < 10000 {
+                    exp_val = exp_val * 10 + (b - 48) as i64
+                }
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i == estart {
+            unsafe { *ok_ptr = false }
+            return 0.0
+        }
+        let mut k: i64 = 0
+        while k < exp_val {
+            if exp_neg {
+                val = val * 0.1
+            } else {
+                val = val * 10.0
+                if val > 1.7976931348623157e308 || val < -1.7976931348623157e308 || !(val == val) {
+                    unsafe { *ok_ptr = false }
+                    return 0.0
+                }
+            }
+            k += 1
+        }
+    }
+    if val > 1.7976931348623157e308 || val < -1.7976931348623157e308 || !(val == val) {
+        unsafe { *ok_ptr = false }
+        return 0.0
+    }
+    if i < raw.len && !__fef9_json_is_delim(raw[i]) {
         unsafe { *ok_ptr = false }
         return 0.0
     }
@@ -232,15 +486,25 @@ pub fn __fef9_json_read_bool(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) ->
     let mut i: i64 = 0
     unsafe { i = __fef9_json_skip_ws(raw, *pos_ptr) }
     if i + 4 <= raw.len && raw[i] == 116 && raw[i + 1] == 114 && raw[i + 2] == 117 && raw[i + 3] == 101 {
+        let next = i + 4
+        if next < raw.len && !__fef9_json_is_delim(raw[next]) {
+            unsafe { *ok_ptr = false }
+            return false
+        }
         unsafe {
-            *pos_ptr = i + 4
+            *pos_ptr = next
             *ok_ptr = true
         }
         return true
     }
     if i + 5 <= raw.len && raw[i] == 102 && raw[i + 1] == 97 && raw[i + 2] == 108 && raw[i + 3] == 115 && raw[i + 4] == 101 {
+        let next = i + 5
+        if next < raw.len && !__fef9_json_is_delim(raw[next]) {
+            unsafe { *ok_ptr = false }
+            return false
+        }
         unsafe {
-            *pos_ptr = i + 5
+            *pos_ptr = next
             *ok_ptr = true
         }
         return false
@@ -249,21 +513,167 @@ pub fn __fef9_json_read_bool(raw: &str, pos_ptr: *mut i64, ok_ptr: *mut bool) ->
     return false
 }
 
-pub fn __fef9_json_skip_value(raw: &str, pos_ptr: *mut i64)
+pub fn __fef9_json_skip_number(raw: &str, start: i64) -> i64
+    effects [no_alloc]
+{
+    let mut i = start
+    if i < raw.len && raw[i] == 45 { i += 1 }
+    if i >= raw.len { return -1 }
+    let c0 = raw[i]
+    if c0 == 48 {
+        i += 1
+        if i < raw.len && raw[i] >= 48 && raw[i] <= 57 { return -1 }
+    } else if c0 >= 49 && c0 <= 57 {
+        while i < raw.len && raw[i] >= 48 && raw[i] <= 57 { i += 1 }
+    } else {
+        return -1
+    }
+    if i < raw.len && raw[i] == 46 {
+        i += 1
+        let fstart = i
+        while i < raw.len && raw[i] >= 48 && raw[i] <= 57 { i += 1 }
+        if i == fstart { return -1 }
+    }
+    if i < raw.len && (raw[i] == 101 || raw[i] == 69) {
+        i += 1
+        if i < raw.len && (raw[i] == 43 || raw[i] == 45) { i += 1 }
+        let estart = i
+        while i < raw.len && raw[i] >= 48 && raw[i] <= 57 { i += 1 }
+        if i == estart { return -1 }
+    }
+    if i < raw.len && !__fef9_json_is_delim(raw[i]) { return -1 }
+    return i
+}
+
+pub fn __fef9_json_skip_value(raw: &str, pos_ptr: *mut i64, base_depth: i64) -> i32
     effects [alloc]
 {
     let mut i: i64 = 0
     unsafe { i = __fef9_json_skip_ws(raw, *pos_ptr) }
-    if i >= raw.len { return }
-    if raw[i] == 34 {
-        let mut dummy = String::new()
-        let _ = __fef9_json_read_string(raw, pos_ptr, &mut dummy)
-        return
+    if i >= raw.len { return 2 }
+    let mut stack: u8[64] = [0; 64]
+    let mut obj_ids: i64[64] = [0; 64]
+    let mut sp: i64 = 0
+    let mut next_obj_id: i64 = 1
+    let mut seen_nested: HashMap<String, i64> = HashMap::<String, i64>::new()
+    let mut tmp_key = String::new()
+    let mut state: i32 = 0
+    loop {
+        i = __fef9_json_skip_ws(raw, i)
+        if state == 0 {
+            if i >= raw.len { return 2 }
+            let c = raw[i]
+            if c == 123 {
+                if base_depth + sp >= 64 { return 8 }
+                stack[sp] = 1
+                obj_ids[sp] = next_obj_id
+                next_obj_id += 1
+                sp += 1
+                i += 1
+                i = __fef9_json_skip_ws(raw, i)
+                if i >= raw.len { return 2 }
+                if raw[i] == 125 {
+                    sp -= 1
+                    i += 1
+                    state = 2
+                } else {
+                    state = 1
+                }
+            } else if c == 91 {
+                if base_depth + sp >= 64 { return 8 }
+                stack[sp] = 2
+                obj_ids[sp] = 0
+                sp += 1
+                i += 1
+                i = __fef9_json_skip_ws(raw, i)
+                if i >= raw.len { return 2 }
+                if raw[i] == 93 {
+                    sp -= 1
+                    i += 1
+                    state = 2
+                } else {
+                    state = 0
+                }
+            } else if c == 34 {
+                let mut ok = false
+                unsafe { ok = __fef9_json_read_string(raw, &mut i, &mut tmp_key) }
+                if !ok { return 3 }
+                state = 2
+            } else if c == 116 {
+                if i + 4 > raw.len || raw[i + 1] != 114 || raw[i + 2] != 117 || raw[i + 3] != 101 { return 5 }
+                i += 4
+                if i < raw.len && !__fef9_json_is_delim(raw[i]) { return 5 }
+                state = 2
+            } else if c == 102 {
+                if i + 5 > raw.len || raw[i + 1] != 97 || raw[i + 2] != 108 || raw[i + 3] != 115 || raw[i + 4] != 101 { return 5 }
+                i += 5
+                if i < raw.len && !__fef9_json_is_delim(raw[i]) { return 5 }
+                state = 2
+            } else if c == 110 {
+                if i + 4 > raw.len || raw[i + 1] != 117 || raw[i + 2] != 108 || raw[i + 3] != 108 { return 5 }
+                i += 4
+                if i < raw.len && !__fef9_json_is_delim(raw[i]) { return 5 }
+                state = 2
+            } else if c == 45 || (c >= 48 && c <= 57) {
+                let npos = __fef9_json_skip_number(raw, i)
+                if npos < 0 { return 5 }
+                i = npos
+                state = 2
+            } else if c == 44 {
+                return 6
+            } else {
+                return 5
+            }
+        } else if state == 1 {
+            if i >= raw.len { return 2 }
+            if raw[i] == 44 { return 6 }
+            if raw[i] != 34 { return 3 }
+            let mut ok = false
+            unsafe { ok = __fef9_json_read_string(raw, &mut i, &mut tmp_key) }
+            if !ok { return 3 }
+            let mut composite = String::with_capacity(tmp_key.len() + 12)
+            composite.push_i64(obj_ids[sp - 1])
+            composite.push_byte(58)
+            composite.push_str(tmp_key.as_str())
+            let prev_len = seen_nested.len()
+            seen_nested.insert(composite, 1)
+            if seen_nested.len() == prev_len { return 7 }
+            i = __fef9_json_skip_ws(raw, i)
+            if i >= raw.len { return 2 }
+            if raw[i] != 58 { return 4 }
+            i += 1
+            state = 0
+        } else {
+            if sp == 0 {
+                unsafe { *pos_ptr = i }
+                return 0
+            }
+            if i >= raw.len { return 2 }
+            let c = raw[i]
+            let kind = stack[sp - 1]
+            if c == 44 {
+                i += 1
+                i = __fef9_json_skip_ws(raw, i)
+                if i >= raw.len { return 2 }
+                if raw[i] == 125 || raw[i] == 93 || raw[i] == 44 { return 6 }
+                if kind == 1 {
+                    state = 1
+                } else {
+                    state = 0
+                }
+            } else if kind == 1 && c == 125 {
+                sp -= 1
+                i += 1
+                state = 2
+            } else if kind == 2 && c == 93 {
+                sp -= 1
+                i += 1
+                state = 2
+            } else {
+                return 6
+            }
+        }
     }
-    while i < raw.len && raw[i] != 44 && raw[i] != 125 {
-        i += 1
-    }
-    unsafe { *pos_ptr = i }
 }
 "#
 }
@@ -312,6 +722,7 @@ pub fn synthesize_json_methods(s: &StructDecl) -> Vec<FnDecl> {
     writeln!(code, "    pub fn from_json(raw: &str) -> Result<{}, i32>", s.name).unwrap();
     writeln!(code, "        effects [alloc]").unwrap();
     writeln!(code, "    {{").unwrap();
+    writeln!(code, "        if raw.len < 0 || raw.len > 16777216 {{ return Err(10) }}").unwrap();
     writeln!(code, "        let mut pos: i64 = __fef9_json_skip_ws(raw, 0)").unwrap();
     writeln!(code, "        if pos >= raw.len || raw[pos] != 123 {{ return Err(1) }}").unwrap();
     writeln!(code, "        pos += 1").unwrap();
@@ -328,17 +739,30 @@ pub fn synthesize_json_methods(s: &StructDecl) -> Vec<FnDecl> {
     }
     writeln!(code, "        let mut res = {} {{ {} }}", s.name, init_fields.join(", ")).unwrap();
     writeln!(code, "        let mut key = String::new()").unwrap();
+    writeln!(code, "        let mut seen: HashMap<String, i64> = HashMap::<String, i64>::new()").unwrap();
+    writeln!(code, "        let mut field_idx: i64 = 0").unwrap();
     writeln!(code, "        let mut ok: bool = true").unwrap();
     writeln!(code, "        loop {{").unwrap();
     writeln!(code, "            pos = __fef9_json_skip_ws(raw, pos)").unwrap();
     writeln!(code, "            if pos >= raw.len {{ return Err(2) }}").unwrap();
-    writeln!(code, "            if raw[pos] == 125 {{ return Ok(res) }}").unwrap();
-    writeln!(code, "            if raw[pos] == 44 {{").unwrap();
+    writeln!(code, "            if raw[pos] == 125 {{").unwrap();
     writeln!(code, "                pos += 1").unwrap();
-    writeln!(code, "                continue").unwrap();
+    writeln!(code, "                break").unwrap();
+    writeln!(code, "            }}").unwrap();
+    writeln!(code, "            if field_idx == 0 {{").unwrap();
+    writeln!(code, "                if raw[pos] == 44 {{ return Err(6) }}").unwrap();
+    writeln!(code, "            }} else {{").unwrap();
+    writeln!(code, "                if raw[pos] != 44 {{ return Err(6) }}").unwrap();
+    writeln!(code, "                pos += 1").unwrap();
+    writeln!(code, "                pos = __fef9_json_skip_ws(raw, pos)").unwrap();
+    writeln!(code, "                if pos >= raw.len {{ return Err(2) }}").unwrap();
+    writeln!(code, "                if raw[pos] == 125 || raw[pos] == 44 {{ return Err(6) }}").unwrap();
     writeln!(code, "            }}").unwrap();
     writeln!(code, "            unsafe {{ ok = __fef9_json_read_string(raw, &mut pos, &mut key) }}").unwrap();
     writeln!(code, "            if !ok {{ return Err(3) }}").unwrap();
+    writeln!(code, "            let prev_seen = seen.len()").unwrap();
+    writeln!(code, "            seen.insert(String::from(key.as_str()), 1)").unwrap();
+    writeln!(code, "            if seen.len() == prev_seen {{ return Err(7) }}").unwrap();
     writeln!(code, "            pos = __fef9_json_skip_ws(raw, pos)").unwrap();
     writeln!(code, "            if pos >= raw.len || raw[pos] != 58 {{ return Err(4) }}").unwrap();
     writeln!(code, "            pos += 1").unwrap();
@@ -348,7 +772,7 @@ pub fn synthesize_json_methods(s: &StructDecl) -> Vec<FnDecl> {
         match &f.ty {
             TypeExpr::Named(n) if n == "String" => {
                 writeln!(code, "                unsafe {{ ok = __fef9_json_read_string(raw, &mut pos, &mut res.{}) }}", f.name).unwrap();
-                writeln!(code, "                if !ok {{ return Err(5) }}").unwrap();
+                writeln!(code, "                if !ok {{ return Err(3) }}").unwrap();
             }
             TypeExpr::Bool => {
                 writeln!(code, "                unsafe {{ res.{} = __fef9_json_read_bool(raw, &mut pos, &mut ok) }}", f.name).unwrap();
@@ -363,20 +787,45 @@ pub fn synthesize_json_methods(s: &StructDecl) -> Vec<FnDecl> {
                 writeln!(code, "                if !ok {{ return Err(5) }}").unwrap();
             }
             other => {
-                writeln!(code, "                unsafe {{ res.{} = __fef9_json_read_i64(raw, &mut pos, &mut ok) as {} }}", f.name, other.to_fef9()).unwrap();
+                let tname = other.to_fef9();
+                writeln!(code, "                let mut __iv: i64 = 0").unwrap();
+                writeln!(code, "                unsafe {{ __iv = __fef9_json_read_i64(raw, &mut pos, &mut ok) }}").unwrap();
                 writeln!(code, "                if !ok {{ return Err(5) }}").unwrap();
+                match tname.as_str() {
+                    "i8" => writeln!(code, "                if __iv < -128 || __iv > 127 {{ return Err(5) }}").unwrap(),
+                    "u8" => writeln!(code, "                if __iv < 0 || __iv > 255 {{ return Err(5) }}").unwrap(),
+                    "i16" => writeln!(code, "                if __iv < -32768 || __iv > 32767 {{ return Err(5) }}").unwrap(),
+                    "u16" => writeln!(code, "                if __iv < 0 || __iv > 65535 {{ return Err(5) }}").unwrap(),
+                    "i32" => writeln!(code, "                if __iv < -2147483648 || __iv > 2147483647 {{ return Err(5) }}").unwrap(),
+                    "u32" => writeln!(code, "                if __iv < 0 || __iv > 4294967295 {{ return Err(5) }}").unwrap(),
+                    "u64" => writeln!(code, "                if __iv < 0 {{ return Err(5) }}").unwrap(),
+                    _ => {}
+                }
+                writeln!(code, "                res.{} = __iv as {}", f.name, tname).unwrap();
             }
         }
         writeln!(code, "                matched = true").unwrap();
         writeln!(code, "            }}").unwrap();
     }
     writeln!(code, "            if !matched {{").unwrap();
-    writeln!(code, "                unsafe {{ __fef9_json_skip_value(raw, &mut pos) }}").unwrap();
+    writeln!(code, "                let mut skip_err: i32 = 0").unwrap();
+    writeln!(code, "                unsafe {{ skip_err = __fef9_json_skip_value(raw, &mut pos, 1) }}").unwrap();
+    writeln!(code, "                if skip_err != 0 {{ return Err(skip_err) }}").unwrap();
     writeln!(code, "            }}").unwrap();
+    writeln!(code, "            field_idx += 1").unwrap();
     writeln!(code, "        }}").unwrap();
+    writeln!(code, "        pos = __fef9_json_skip_ws(raw, pos)").unwrap();
+    writeln!(code, "        if pos != raw.len {{ return Err(9) }}").unwrap();
+    writeln!(code, "        return Ok(res)").unwrap();
     writeln!(code, "    }}").unwrap();
     writeln!(code, "}}").unwrap();
 
-    let (parsed, _diags) = parse_source(&code);
+    let (parsed, diags) = parse_source(&code);
+    debug_assert!(
+        diags.iter().all(|d| d.severity != "error"),
+        "synthesize_json_methods parse errors for {}: {:?}",
+        s.name,
+        diags
+    );
     parsed.impls.into_iter().flat_map(|imp| imp.methods).collect()
 }

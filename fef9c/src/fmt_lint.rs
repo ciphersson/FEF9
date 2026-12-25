@@ -784,7 +784,7 @@ impl Linter {
         }
         LintReport {
             schema_version: "1.0",
-            tool: "fef9-lint 1.0.0",
+            tool: concat!("fef9-lint ", env!("CARGO_PKG_VERSION")),
             ok: !findings.iter().any(|x| x.severity == "error"),
             findings,
         }
@@ -983,7 +983,7 @@ impl Linter {
         }
         LintReport {
             schema_version: "1.0",
-            tool: "fef9-lint 1.0.0",
+            tool: concat!("fef9-lint ", env!("CARGO_PKG_VERSION")),
             ok: !findings.iter().any(|x| x.severity == "error"),
             findings,
         }

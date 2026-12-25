@@ -113,7 +113,7 @@ impl TestRunner {
         if test_names.is_empty() {
             return Ok(TestReport {
                 schema_version: "0.3",
-                tool: "fef9c-test 1.0.0",
+                tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
                 check_ub: self.check_ub,
                 ok: true,
                 passed_count: 0,
@@ -274,7 +274,7 @@ impl TestRunner {
         let passed = results.iter().filter(|r| r.passed).count();
         Ok(TestReport {
             schema_version: "0.3",
-            tool: "fef9c-test 1.0.0",
+            tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
             check_ub: self.check_ub,
             ok: passed == results.len(),
             passed_count: passed,
@@ -324,7 +324,7 @@ impl TestRunner {
         let passed = results.iter().filter(|r| r.passed).count();
         TestReport {
             schema_version: "0.3",
-            tool: "fef9c-test 1.0.0",
+            tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
             check_ub: self.check_ub,
             ok: passed == results.len(),
             passed_count: passed,

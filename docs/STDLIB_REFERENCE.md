@@ -1,4 +1,4 @@
-# FEF9 `v1.0.0` Standard Library Reference
+# FEF9 `v1.1.0` Standard Library Reference
 
 FEF9's standard library lives in `fef9c/std/`. Core zero-OS modules work in both `--mode=managed` and `--mode=bare`; OS modules are strictly rejected in `--mode=bare` (`E0501`).
 
@@ -10,6 +10,7 @@ FEF9's standard library lives in `fef9c/std/`. Core zero-OS modules work in both
 | --- | --- | --- | --- |
 | `core` | `std/core.fef9` | `Option<T>` (`Some`/`None`), `Result<T, E>` (`Ok`/`Err`), `Poll<T>` (`Ready`/`Pending`), `YieldOnce` (`new`, `poll`), `Drop`, `?` propagation | Yes |
 | `std::string` | `std/string.fef9` | `String` (`new`, `with_capacity`, `from`, `from_cstr`, `len`, `is_empty`, `clear`, `reserve`, `push_byte`, `push_str`, `push_i64`, `push_bool`, `as_str`, `as_cstr`, `eq_str`, `eq`, `Drop`) | Allocator-backed |
+| `std::arena` | `std/arena.fef9` | `Arena<T>` (`with_capacity`, `alloc`, `try_alloc`, `get`, `get_checked`, `set`, `reset`, `Drop`), `ArenaRef<T>` (8B `Copy` handle), `ByteArena` (`with_capacity`, `alloc_bytes`, `read_u8`, `write_u8`, `reset`, `Drop`), `ArenaBytes` (`Copy` handle) | Allocator-backed |
 | `std::collections` | `std/collections.fef9` | `Box<T>` (`new`, `get`, `set`, `as_ptr`, `Drop`), `Vec<T>` (`new`, `with_capacity`, `len`, `is_empty`, `clear`, `reserve`, `push`, `pop`, `get`, `set`, `as_slice`, `Drop`), `HashMap<K, V>` | Allocator-backed |
 | `std::sync` | `std/sync.fef9` | `AtomicI64`, `AtomicBool` (`seq_cst`), `MutexI64`, `Channel<T>` (`effects [concurrent]`) | Managed |
 | `std::thread` | `std/thread.fef9` | `JoinHandle`, `spawn`, `sleep_ms`, `yield_now` (`effects [concurrent]`) | Managed |
@@ -23,7 +24,7 @@ FEF9's standard library lives in `fef9c/std/`. Core zero-OS modules work in both
 | `std::utf8` | `std/utf8.fef9` | UTF-8 validation, codepoint counting, indexing, iteration |
 | `std::sort` | `std/sort.fef9` | Pure-FEF9 sorting helpers (integers, strings) |
 | `std::regex` | `std/regex.fef9` | Pure-FEF9 regular expression matching and counting |
-| `std::json` | `std/json.fef9` | Pure-FEF9 JSON parsing helpers |
+| `std::json` | `std/json.fef9` | Hardened RFC 8259 JSON helpers (`json_skip_ws`, `json_skip_string`, `json_parse_i64`, `json_validate`, `json_validate_bytes`, `json_max_depth`, `json_max_input_bytes`) |
 | `std::crypto` | `std/crypto.fef9` | `ct_eq`, `bytes_to_hex`, `sha256_bytes`, `sha256_hex` (FIPS 180-4), `hmac_sha256`, `hmac_sha256_hex` (RFC 4231), `chacha20_block`, `chacha20_xor`, `poly1305_mac` (RFC 8439), `chacha20_poly1305_seal`, `chacha20_poly1305_open` |
 
 *(Crypto note: SHA-512, HKDF, AES-GCM, X25519, and Ed25519 are planned follow-ups beyond the verified `v1.0.0` ChaCha20-Poly1305 / SHA-256 / HMAC suite.)*

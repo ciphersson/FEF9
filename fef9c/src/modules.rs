@@ -31,10 +31,31 @@ struct GraphLoader {
     dep_entries: HashMap<String, PathBuf>,
     merged: Program,
     diags: Vec<Diagnostic>,
+    lex_ns: u128,
+    parse_ns: u128,
 }
 
 pub fn load_program_graph(entry_path: &Path) -> Result<(Program, Vec<Diagnostic>), String> {
     load_program_graph_with_deps(entry_path, &HashMap::new())
+}
+
+pub fn load_program_graph_timed(entry_path: &Path) -> Result<(Program, Vec<Diagnostic>, f64, f64), String> {
+    let mut loader = GraphLoader {
+        visiting: Vec::new(),
+        loaded: HashSet::new(),
+        dep_entries: HashMap::new(),
+        merged: Program::default(),
+        diags: Vec::new(),
+        lex_ns: 0,
+        parse_ns: 0,
+    };
+    loader.load_file(entry_path, None, false)?;
+    Ok((
+        loader.merged,
+        loader.diags,
+        loader.lex_ns as f64 / 1_000_000.0,
+        loader.parse_ns as f64 / 1_000_000.0,
+    ))
 }
 
 pub fn load_program_graph_with_deps(
@@ -47,6 +68,8 @@ pub fn load_program_graph_with_deps(
         dep_entries: dep_entries.clone(),
         merged: Program::default(),
         diags: Vec::new(),
+        lex_ns: 0,
+        parse_ns: 0,
     };
     loader.load_file(entry_path, None, false)?;
     Ok((loader.merged, loader.diags))
@@ -86,9 +109,13 @@ impl GraphLoader {
             .map_err(|e| format!("Failed to read `{}`: {}", canonical.display(), e))?;
 
         self.visiting.push(canonical.clone());
+        let t_lex = std::time::Instant::now();
         let (tokens, lex_diags) = Lexer::new(&src).tokenize();
+        self.lex_ns += t_lex.elapsed().as_nanos();
+        let t_parse = std::time::Instant::now();
         let mut parser = Parser::new(tokens, lex_diags);
         let (mut prog, pdiags) = parser.parse_program();
+        self.parse_ns += t_parse.elapsed().as_nanos();
         let includes = parser.includes;
         self.diags.extend(pdiags);
 

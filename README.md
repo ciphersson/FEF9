@@ -6,13 +6,13 @@
   <img alt="FEF9 (Frank Edward Forrester 9000) Logo" src="assets/fef9-logo-light.png" width="380">
 </picture>
 
-# FEF9 `v1.0.0`
+# FEF9 `v1.1.0`
 
 **Experimental programming language derived from a joke prompt to create a language that mixes Fortran & JavaScript with Rust to maek a totally new programming language that is...  Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
 
 *Fortran-class numerical throughput. Rust-class safety with zero manual lifetime annotations. Modern ergonomics. AI-native clarity.*
 
-[![Version](https://img.shields.io/badge/version-1.0.0-FFC107?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.0-FFC107?style=for-the-badge)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0D6EFD?style=for-the-badge)](LICENSE)
 [![LLVM 20](https://img.shields.io/badge/backend-LLVM%2020-262B31?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
 [![Self-Hosted](https://img.shields.io/badge/self--hosted-Stage--2%20fixed%20point-FF6B00?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
@@ -34,7 +34,7 @@
 3. **Modern Ergonomics:** Newline-terminated syntax (no trailing semicolons), generics + const generics + traits, algebraic enums with exhaustive `match`, `Option<T>` / `Result<T, E>` + `?`, owned `String` / `Vec<T>` / `HashMap<K, V>`, closures, `@json` reflection, and stackless `async fn` / `.await`.
 4. **Built for AI Agents & LLMs:** Explicit local effect contracts, one canonical syntax, structured JSON diagnostics, strict `unsafe`/`ffi` boundaries (`E0901`-`E0902`), and reproducible SHA-256 lockfiles (`E0903`, `E1003`).
 
-> **Self-hosted & verified:** FEF9 `v1.0.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 170 functions) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
+> **Self-hosted & verified:** FEF9 `v1.1.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 170 functions) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
 
 ---
 
@@ -113,7 +113,7 @@ pub pure fn square(x: i64) -> i64
 pub fn main() -> i32
     effects [io]
 {
-    println_str("Hello from FEF9 v1.0.0!")
+    println_str("Hello from FEF9 v1.1.0!")
     print_i64(square(7))
     return 0
 }
@@ -152,7 +152,7 @@ pub fn demo() -> i64
     v.push(10)
     v.push(32)
     let mut s = String::from("FEF9")
-    s.push_str(" v1.0.0")
+    s.push_str(" v1.1.0")
     return v.len() + s.len()
 }
 ```
@@ -231,13 +231,18 @@ stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B
 
 ---
 
-## Feature & Verification Status (`v1.0.0`)
+## Feature & Verification Status (`v1.1.0`)
 
 | Area | Status |
 | --- | --- |
 | Formal Language Spec | [`spec/FEF9_SPEC_1.0.md`](spec/FEF9_SPEC_1.0.md) (Sections 1-7 + complete Diagnostic Code Registry) |
 | Conformance Suite | Stage-0 **`54/54`**, Stage-2 **`24/24`**, 100% of documented diagnostic codes tested |
-| Integration & Fuzz Tests | **`60/60`** integration tests, **`5,000/5,000`** fuzz inputs (0 panics) |
+| Integration & Fuzz Tests | **`71/71`** integration tests, **`5,000/5,000`** fuzz inputs (0 panics) |
+| Security Hardening | Phases 1-7 + `v1.0.1` audit complete: UAF, 65k-slot poisoned `--check-ub`, `String`/`Vec`/`HashMap` ownership, RFC 8259 JSON hardening, `unsafe`-proof effects, unconditional slice bounds checks |
+| Safe Arena API | Pure-FEF9 zero-`unsafe` generational `std::arena` (`Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`) with `[ARENA E0707]`/`[ARENA E0708]` traps |
+| Portable SIMD Dispatch | Portable `x86-64` baseline + runtime `CPUID`/`XGETBV` dispatch (`_sse2`, `_avx`, `_avx2_fma`), opt-in `--target-cpu=<CPU>` |
+| Compiler Scaling & Profiling | BFS dead private function DCE (`7,913x` smaller IR on 25k unused fns), `--profile-phases`, immutable scalar SSA params |
+| AI-First Tooling | [`FEF9_LLM_SPEC.md`](FEF9_LLM_SPEC.md) (`3,850` cl100k / `3,891` o200k tokens, `13/13` snippets), [`llms.txt`](llms.txt), `check --format=json`, idempotent `fmt`, `lint --strict` |
 | `--check-ub` Shadow Verifier | `E0701`-`E0706` (heap UAF/double-free, OOB, uninit, aliasing, MMIO align, `i64` overflow) |
 | Pure-FEF9 Crypto | FIPS 180-4 SHA-256, RFC 4231 HMAC-SHA256, RFC 8439 Poly1305 & ChaCha20-Poly1305 AEAD |
 | Concurrency & Async | `std::thread`, `std::sync` (`seq_cst` atomics, mutex, channel), stackless `async fn`/`.await` |
@@ -264,8 +269,8 @@ stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B
 
 ## Roadmap
 
-- **Shipped (`v0.6.0` - `v1.0.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, and conformance suite.
-- **Next (`v1.1.0` AI-Native Ecosystem, `3.20`-`3.25`):** Compressed 2k-4k token LLM spec (`FEF9_LLM_SPEC.md` / `llms.txt`), single-patch `--format=json` self-repair diagnostics, expanded canonical `fmt`/`lint`, fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary contract audit JSON, and public idiomatic FEF9 apps + 50-100 task frontier model eval suite.
+- **Shipped (`v0.6.0` - `v1.1.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, conformance suite, Security Fix Plan Phases 1-7 + `v1.0.1` audit hardening, `std::arena`, runtime `CPUID`/`XGETBV` SIMD dispatch, dead-function DCE / `--profile-phases`, and AI-first tooling (`3.20`-`3.22`: `FEF9_LLM_SPEC.md`, `llms.txt`, `check --format=json`, canonical `fmt`/`lint`).
+- **Next:** Security Phases 8 (Linux portability & CI) and 9 (benchmark fairness & equal-algorithm controls), followed by remaining AI-native milestones (`3.23`-`3.25`: fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary audit JSON, and public idiomatic corpus + eval suite).
 - **Future (Paused):** ForgeOS experimental operating system written 100% in FEF9 is intentionally paused while the FEF9 ecosystem and showcase applications mature.
 
 ---

@@ -87,13 +87,91 @@ fn apply_unix_sysroot(cmd: &mut Command, target_triple: &str) {
     }
 }
 
+pub struct NativeBuildTimings {
+    pub llvm_opt_ms: f64,
+    pub link_ms: f64,
+}
+
+pub fn build_native_timed(
+    cfg: &BuildConfig,
+    target_cpu: Option<&str>,
+) -> Result<NativeBuildTimings, String> {
+    let obj_path = cfg.ir_path.with_extension("prof.o");
+    let t_opt = std::time::Instant::now();
+    compile_ir_to_obj_with_cpu(
+        &cfg.ir_path,
+        &obj_path,
+        &cfg.target_triple,
+        cfg.mode,
+        cfg.release,
+        cfg.debug_info,
+        target_cpu,
+    )?;
+    let llvm_opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+
+    let mut libs = cfg.extra_libs.clone();
+    if cfg.mode == CompileMode::Managed && cfg.target_triple.contains("windows") {
+        if let Ok(ir_text) = std::fs::read_to_string(&cfg.ir_path) {
+            for (needle, lib) in [
+                ("BCryptGenRandom", "bcrypt"),
+                ("WSAStartup", "ws2_32"),
+                ("WinHttpOpen", "winhttp"),
+            ] {
+                if ir_text.contains(needle) && !libs.iter().any(|l| l.eq_ignore_ascii_case(lib)) {
+                    libs.push(lib.to_string());
+                }
+            }
+        }
+    }
+
+    let t_link = std::time::Instant::now();
+    let link_res = if cfg.mode == CompileMode::Bare {
+        let ld_tool = find_llvm_tool("ld.lld");
+        let mut ld = Command::new(&ld_tool);
+        if let Some(script) = &cfg.linker_script {
+            ld.arg("-T").arg(script);
+        }
+        ld.arg("-nostdlib")
+            .arg("-o")
+            .arg(&cfg.output_bin)
+            .arg(&obj_path);
+        run_cmd(&mut ld, "ld.lld")
+    } else {
+        link_objects(
+            std::slice::from_ref(&obj_path),
+            &cfg.output_bin,
+            &cfg.target_triple,
+            cfg.mode,
+            &libs,
+            cfg.gui_subsystem,
+        )
+    };
+    let link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+    let _ = std::fs::remove_file(&obj_path);
+    link_res?;
+    if let Some(raw_out) = &cfg.raw_bin_out {
+        let objcopy = find_rust_objcopy();
+        let mut oc = Command::new(&objcopy);
+        oc.args(["-O", "binary"])
+            .arg(&cfg.output_bin)
+            .arg(raw_out);
+        run_cmd(&mut oc, "rust-objcopy")?;
+    }
+    Ok(NativeBuildTimings { llvm_opt_ms, link_ms })
+}
+
 pub fn build_native(cfg: &BuildConfig) -> Result<(), String> {
+    build_native_with_cpu(cfg, None)
+}
+
+pub fn build_native_with_cpu(cfg: &BuildConfig, target_cpu: Option<&str>) -> Result<(), String> {
     let clang = find_llvm_tool("clang");
 
     if cfg.mode == CompileMode::Managed && cfg.target_triple.contains("windows") {
         let mut cmd = Command::new(&clang);
         if cfg.release {
-            cmd.args(["-O3", "-march=native", "-ffp-contract=fast", "-fno-math-errno"]);
+            let march = target_cpu.unwrap_or("x86-64");
+            cmd.args(["-O3", &format!("-march={}", march), "-ffp-contract=fast", "-fno-math-errno"]);
         } else {
             cmd.arg("-O0");
         }
@@ -176,6 +254,14 @@ pub fn build_native(cfg: &BuildConfig) -> Result<(), String> {
     let mut cmd = Command::new(&clang);
     cmd.arg(format!("--target={}", cfg.target_triple));
     if cfg.release {
+        if cfg.target_triple.starts_with("x86_64") {
+            let march = target_cpu.unwrap_or("x86-64");
+            cmd.arg(format!("-march={}", march));
+        } else if cfg.target_triple.starts_with("aarch64") {
+            if let Some(cpu) = target_cpu {
+                cmd.arg(format!("-mcpu={}", cpu));
+            }
+        }
         cmd.args(["-O3", "-ffp-contract=fast", "-fno-math-errno"]);
     } else {
         cmd.arg("-O0");
@@ -212,6 +298,18 @@ pub fn compile_ir_to_obj(
     release: bool,
     debug_info: bool,
 ) -> Result<(), String> {
+    compile_ir_to_obj_with_cpu(ir_path, obj_path, target_triple, mode, release, debug_info, None)
+}
+
+pub fn compile_ir_to_obj_with_cpu(
+    ir_path: &Path,
+    obj_path: &Path,
+    target_triple: &str,
+    mode: CompileMode,
+    release: bool,
+    debug_info: bool,
+    target_cpu: Option<&str>,
+) -> Result<(), String> {
     let clang = find_llvm_tool("clang");
     let mut cmd = Command::new(&clang);
     if mode == CompileMode::Bare {
@@ -226,7 +324,8 @@ pub fn compile_ir_to_obj(
         }
     } else if target_triple.contains("windows") {
         if release {
-            cmd.args(["-O3", "-march=native", "-ffp-contract=fast", "-fno-math-errno"]);
+            let march = target_cpu.unwrap_or("x86-64");
+            cmd.args(["-O3", &format!("-march={}", march), "-ffp-contract=fast", "-fno-math-errno"]);
         } else {
             cmd.arg("-O0");
         }
@@ -234,6 +333,14 @@ pub fn compile_ir_to_obj(
         cmd.arg(format!("--target={}", target_triple))
             .arg("-fPIC");
         if release {
+            if target_triple.starts_with("x86_64") {
+                let march = target_cpu.unwrap_or("x86-64");
+                cmd.arg(format!("-march={}", march));
+            } else if target_triple.starts_with("aarch64") {
+                if let Some(cpu) = target_cpu {
+                    cmd.arg(format!("-mcpu={}", cpu));
+                }
+            }
             cmd.args(["-O3", "-ffp-contract=fast", "-fno-math-errno"]);
         } else {
             cmd.arg("-O0");

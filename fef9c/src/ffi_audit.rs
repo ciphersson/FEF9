@@ -10,6 +10,7 @@ const RAW_HW_INTRINSICS: &[&str] = &[
     "mem_read16", "mem_write16", "mem_read8", "mem_write8",
     "ptr_read_u8", "ptr_write_u8", "ptr_read_u32", "ptr_write_u32",
     "ptr_read_u64", "ptr_write_u64", "ptr_read_f64", "ptr_write_f64",
+    "ptr_read_f32", "ptr_write_f32", "ptr_read", "ptr_write", "drop_in_place",
     "memcpy_bytes", "memcmp_bytes", "realloc_bytes",
     "dsb", "wfe",
 ];
@@ -159,7 +160,12 @@ fn walk_expr(
                     in_unsafe_block: in_unsafe,
                     caller_has_ffi_effect: has_ffi,
                 });
-            } else if hw_names.contains(callee.as_str()) && !in_unsafe {
+            } else if (hw_names.contains(callee.as_str())
+                || callee.starts_with("ptr_read__")
+                || callee.starts_with("ptr_write__")
+                || callee.starts_with("drop_in_place__"))
+                && !in_unsafe
+            {
                 errors.push(FfiAuditError {
                     code: "E0901",
                     severity: "error",

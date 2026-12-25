@@ -1,4 +1,4 @@
-# FEF9 LLM Spec (v1.0.0)
+# FEF9 LLM Spec (v1.1.0)
 
 Prompt-ready mental model for **FEF9** (`.fef9`), a fast, safe, effect-checked, self-hosted LLVM 20 systems language. Goal: minimum end-to-end tokens, 1-turn compile & lint pass.
 
@@ -42,7 +42,7 @@ Effects: `no_alloc`, `alloc`, `io`, `concurrent`, `net`, `env`, `proc`, `rand`, 
 
 Core: `Option<T>` (`Some`/`None`), `Result<T,E>` (`Ok`/`Err`), `Poll<T>` (`Ready`/`Pending`), `YieldOnce`, `block_on`, `Box<T>`, `String`, `Vec<T>`, `HashMap<K,V>`, `println_str`, `println_str_slice`, `print_str`, `print_i64`, `print_u64`, `alloc_bytes`, `free_bytes`, `ptr_read_u8`, `ptr_write_u8`, `u64_to_ptr`, `ptr_to_u64`, `str_slice_from_raw`, `field_count::<T>()`, `mmio_write32`, `mmio_read32`.
 
-`use std::<m>`: `fs` (`File::open|create`, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`), `time` (`Instant::now`, `.elapsed_ms`, `Duration`, `unix_timestamp`, `sleep_ms`), `rand` (`fill_bytes`, `next_u64`, `range_i64`), `sync` (`AtomicI64`, `AtomicBool`, `MutexI64`, `Channel<T>`), `thread` (`spawn(fn(i64)->i64,arg)`, `JoinHandle::join`, `sleep_ms`, `yield_now`), `crypto` (`sha256_hex`, `sha256_bytes`, `hmac_sha256_hex`, `chacha20_poly1305_seal|open`, `ct_eq`), `net` (`net_tcp_*`, UDP, DNS), `http` (`http_get|post|serve_once`), `env`, `process`, `io`, `json`, `regex`, `sort`, `utf8`.
+`use std::<m>`: `arena` (`Arena<T>`, `ArenaRef<T>`, `ByteArena`), `fs` (`File::open|create`, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`), `time` (`Instant::now`, `.elapsed_ms`, `Duration`, `unix_timestamp`, `sleep_ms`), `rand` (`fill_bytes`, `next_u64`, `range_i64`), `sync` (`AtomicI64`, `AtomicBool`, `MutexI64`, `Channel<T>`), `thread` (`spawn(fn(i64)->i64,arg)`, `JoinHandle::join`, `sleep_ms`, `yield_now`), `crypto` (`sha256_hex`, `sha256_bytes`, `hmac_sha256_hex`, `chacha20_poly1305_seal|open`, `ct_eq`), `net` (`net_tcp_*`, UDP, DNS), `http` (`http_get|post|serve_once`), `env`, `process`, `io`, `json`, `regex`, `sort`, `utf8`.
 
 ## 4. Canonical Patterns (All Verified)
 

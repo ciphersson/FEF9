@@ -1,4 +1,4 @@
-# FEF9 Diagnostic & Lint Code Reference (`v1.0.0`)
+# FEF9 Diagnostic & Lint Code Reference (`v1.1.0`)
 
 Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity, message, and exact `file:line:col` span (where applicable). Every code below is verified by `tests/conformance/` and `conformance_suite_spec_1_0_stage0_and_stage2`.
 
@@ -60,6 +60,8 @@ Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity,
 - `E0704`: Overlapping exclusive / `noalias` aliasing violation.
 - `E0705`: Unaligned MMIO register access.
 - `E0706`: Signed `i64` arithmetic overflow.
+- `E0707`: Generational arena use-after-reset or out-of-bounds handle access (`[ARENA E0707]`, exit `102` managed / `llvm.trap()` bare).
+- `E0708`: Invalid non-power-of-two arena alignment (`[ARENA E0708]`, exit `102` managed / `llvm.trap()` bare).
 
 ## Compile-Time Evaluation (`E08xx`)
 - `E0801`: Forbidden effect during compile-time evaluation.
@@ -84,3 +86,4 @@ Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity,
 - `L0102`: Public function missing explicit `effects [...]` (warning).
 - `L0103`: `pure fn` declares impure effect (error).
 - `L0104`: Unreachable `match` arm after catch-all pattern (warning).
+- `L0105`-`L0108`: Canonical zero-entropy style lints enforced with `fef9c lint --strict` (canonical formatting, explicit types/effects, redundant boolean comparisons).

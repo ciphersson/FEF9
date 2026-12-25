@@ -1,0 +1,83 @@
+module bench::binary_trees_safe_arena
+
+// Safe, zero-unsafe FEF9 binary_trees using std::arena (`Arena<Node>` + `ArenaRef<Node>`).
+// Exact depth 18 workload matching `binary_trees.fef9` and `binary_trees_v06.fef9`.
+
+use std::arena
+
+struct Node {
+    left: ArenaRef<Node>,
+    right: ArenaRef<Node>
+}
+
+pub fn make_tree(pool: &mut Arena<Node>, depth: i64) -> ArenaRef<Node>
+    effects [alloc]
+{
+    let empty = Arena::<Node>::null_ref()
+    let h = pool.alloc(Node { left: empty, right: empty })
+    if depth > 0 {
+        let l = make_tree(pool, depth - 1)
+        let r = make_tree(pool, depth - 1)
+        pool.set_checked(h, Node { left: l, right: r })
+    }
+    return h
+}
+
+pub fn check_tree(pool: &Arena<Node>, h: ArenaRef<Node>) -> i64
+    effects [no_alloc]
+{
+    let n = pool.get_checked(h)
+    if n.left.is_null() {
+        return 1
+    }
+    return 1 + check_tree(pool, n.left) + check_tree(pool, n.right)
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let min_depth: i64 = 4
+    let max_depth: i64 = 18
+    let mut total: i64 = 0
+
+    let mut stretch_pool: Arena<Node> = Arena::<Node>::with_capacity(1 << (max_depth + 2))
+    let sroot = make_tree(&mut stretch_pool, max_depth + 1)
+    let stretch_check = check_tree(&stretch_pool, sroot)
+    total += stretch_check
+    print_str("stretch=")
+    print_i64(stretch_check)
+    stretch_pool.reset()
+
+    let mut ll_pool: Arena<Node> = Arena::<Node>::with_capacity(1 << (max_depth + 1))
+    let ll_root = make_tree(&mut ll_pool, max_depth)
+
+    let mut tmp_pool: Arena<Node> = Arena::<Node>::with_capacity(1 << (max_depth + 1))
+    let mut depth: i64 = min_depth
+    while depth <= max_depth {
+        let iterations: i64 = 1 << (max_depth - depth + min_depth)
+        let mut check: i64 = 0
+        for _i in 0..iterations {
+            tmp_pool.reset()
+            let t = make_tree(&mut tmp_pool, depth)
+            check += check_tree(&tmp_pool, t)
+        }
+        total += check
+        let mut line = String::with_capacity(64)
+        line.push_str("d=")
+        line.push_i64(depth)
+        line.push_str(" iter=")
+        line.push_i64(iterations)
+        line.push_str(" check=")
+        line.push_i64(check)
+        println_str_slice(line.as_str())
+        depth += 2
+    }
+
+    let ll_check = check_tree(&ll_pool, ll_root)
+    total += ll_check
+    print_str("long_lived=")
+    print_i64(ll_check)
+    print_str("total=")
+    print_i64(total)
+    return 0
+}

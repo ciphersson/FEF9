@@ -17,6 +17,7 @@ pub enum CompileMode {
 struct LocalVar {
     ptr_reg: String,
     ty: TypeExpr,
+    is_ssa_val: bool,
 }
 
 #[derive(Clone)]
@@ -97,6 +98,364 @@ module asm ".Lpark:"
 module asm "    wfe"
 module asm "    b .Lpark"
 module asm ".section .text"
+"#;
+
+const CPU_DISPATCH_ATTRS_X86_IR: &str = r#"attributes #20 = { noinline nounwind "target-features"="-avx,-avx2,-fma" }
+attributes #21 = { noinline nounwind "target-features"="+avx,-avx2,-fma" }
+attributes #22 = { noinline nounwind "target-features"="+avx2,+fma" }
+"#;
+
+const CPU_DISPATCH_X86_MANAGED_IR: &str = r#"@__fef9_cpu_tier_cache = internal global i32 -1, align 4
+@.str.fef9_force_cpu = private unnamed_addr constant [20 x i8] c"FEF9_FORCE_CPU_TIER\00", align 1
+
+define internal i32 @__fef9_cpu_tier() #20 {
+entry:
+  %cached = load i32, ptr @__fef9_cpu_tier_cache, align 4
+  %is_cached = icmp sge i32 %cached, 0
+  br i1 %is_cached, label %ret_cached, label %probe
+ret_cached:
+  ret i32 %cached
+probe:
+  %r0 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 0, i32 0)
+  %max_leaf = extractvalue { i32, i32, i32, i32 } %r0, 0
+  %r1 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 1, i32 0)
+  %ecx1 = extractvalue { i32, i32, i32, i32 } %r1, 2
+  %osxsave_bit = and i32 %ecx1, 134217728
+  %avx_bit = and i32 %ecx1, 268435456
+  %has_ox = icmp ne i32 %osxsave_bit, 0
+  %has_avx_cpu = icmp ne i32 %avx_bit, 0
+  %can_xgetbv = and i1 %has_ox, %has_avx_cpu
+  br i1 %can_xgetbv, label %check_xcr0, label %check_override_0
+check_xcr0:
+  %xg = call { i32, i32 } asm sideeffect ".byte 0x0f, 0x01, 0xd0", "={ax},={dx},{cx},~{dirflag},~{fpsr},~{flags}"(i32 0)
+  %xcr0_lo = extractvalue { i32, i32 } %xg, 0
+  %xcr0_bits = and i32 %xcr0_lo, 6
+  %xcr0_ok = icmp eq i32 %xcr0_bits, 6
+  br i1 %xcr0_ok, label %have_avx, label %check_override_0
+have_avx:
+  %fma_bit = and i32 %ecx1, 4096
+  %has_fma = icmp ne i32 %fma_bit, 0
+  %has_leaf7 = icmp uge i32 %max_leaf, 7
+  %try_avx2 = and i1 %has_fma, %has_leaf7
+  br i1 %try_avx2, label %check_avx2, label %check_override_1
+check_avx2:
+  %r7 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 7, i32 0)
+  %ebx7 = extractvalue { i32, i32, i32, i32 } %r7, 1
+  %avx2_bit = and i32 %ebx7, 32
+  %has_avx2 = icmp ne i32 %avx2_bit, 0
+  %hw_t2 = select i1 %has_avx2, i32 2, i32 1
+  br label %check_override
+check_override_0:
+  br label %check_override
+check_override_1:
+  br label %check_override
+check_override:
+  %hw_tier = phi i32 [ 0, %check_override_0 ], [ 1, %check_override_1 ], [ %hw_t2, %check_avx2 ]
+  %envp = call ptr @getenv(ptr @.str.fef9_force_cpu)
+  %has_env = icmp ne ptr %envp, null
+  br i1 %has_env, label %parse_env, label %store_and_ret
+parse_env:
+  %b0 = load i8, ptr %envp, align 1
+  %is_0 = icmp eq i8 %b0, 48
+  %is_s = icmp eq i8 %b0, 115
+  %want_0 = or i1 %is_0, %is_s
+  br i1 %want_0, label %clamp_0, label %check_1
+clamp_0:
+  br label %clamp_done
+check_1:
+  %is_1 = icmp eq i8 %b0, 49
+  br i1 %is_1, label %clamp_1, label %check_2
+clamp_1:
+  br label %clamp_done
+check_2:
+  %is_2 = icmp eq i8 %b0, 50
+  br i1 %is_2, label %clamp_2, label %check_a
+clamp_2:
+  br label %clamp_done
+check_a:
+  %is_a = icmp eq i8 %b0, 97
+  br i1 %is_a, label %check_avx_str, label %no_override
+check_avx_str:
+  %p1 = getelementptr inbounds i8, ptr %envp, i64 1
+  %p2 = getelementptr inbounds i8, ptr %envp, i64 2
+  %p3 = getelementptr inbounds i8, ptr %envp, i64 3
+  %b1 = load i8, ptr %p1, align 1
+  %b2 = load i8, ptr %p2, align 1
+  %b3 = load i8, ptr %p3, align 1
+  %is_v = icmp eq i8 %b1, 118
+  %is_x = icmp eq i8 %b2, 120
+  %is_vx = and i1 %is_v, %is_x
+  br i1 %is_vx, label %check_avx_tail, label %no_override
+check_avx_tail:
+  %is_nul = icmp eq i8 %b3, 0
+  br i1 %is_nul, label %clamp_1_s, label %check_avx2_d
+clamp_1_s:
+  br label %clamp_done
+check_avx2_d:
+  %is_d2 = icmp eq i8 %b3, 50
+  br i1 %is_d2, label %clamp_2_s, label %no_override
+clamp_2_s:
+  br label %clamp_done
+no_override:
+  br label %clamp_done
+clamp_done:
+  %req = phi i32 [ 0, %clamp_0 ], [ 1, %clamp_1 ], [ 2, %clamp_2 ], [ 1, %clamp_1_s ], [ 2, %clamp_2_s ], [ %hw_tier, %no_override ]
+  %lt_hw = icmp slt i32 %req, %hw_tier
+  %clamped = select i1 %lt_hw, i32 %req, i32 %hw_tier
+  br label %store_and_ret
+store_and_ret:
+  %eff = phi i32 [ %hw_tier, %check_override ], [ %clamped, %clamp_done ]
+  store i32 %eff, ptr @__fef9_cpu_tier_cache, align 4
+  ret i32 %eff
+}
+"#;
+
+const CPU_DISPATCH_X86_BARE_IR: &str = r#"@__fef9_cpu_tier_cache = internal global i32 -1, align 4
+
+define internal i32 @__fef9_cpu_tier() #20 {
+entry:
+  %cached = load i32, ptr @__fef9_cpu_tier_cache, align 4
+  %is_cached = icmp sge i32 %cached, 0
+  br i1 %is_cached, label %ret_cached, label %probe
+ret_cached:
+  ret i32 %cached
+probe:
+  %r0 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 0, i32 0)
+  %max_leaf = extractvalue { i32, i32, i32, i32 } %r0, 0
+  %r1 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 1, i32 0)
+  %ecx1 = extractvalue { i32, i32, i32, i32 } %r1, 2
+  %osxsave_bit = and i32 %ecx1, 134217728
+  %avx_bit = and i32 %ecx1, 268435456
+  %has_ox = icmp ne i32 %osxsave_bit, 0
+  %has_avx_cpu = icmp ne i32 %avx_bit, 0
+  %can_xgetbv = and i1 %has_ox, %has_avx_cpu
+  br i1 %can_xgetbv, label %check_xcr0, label %store_0
+check_xcr0:
+  %xg = call { i32, i32 } asm sideeffect ".byte 0x0f, 0x01, 0xd0", "={ax},={dx},{cx},~{dirflag},~{fpsr},~{flags}"(i32 0)
+  %xcr0_lo = extractvalue { i32, i32 } %xg, 0
+  %xcr0_bits = and i32 %xcr0_lo, 6
+  %xcr0_ok = icmp eq i32 %xcr0_bits, 6
+  br i1 %xcr0_ok, label %have_avx, label %store_0
+have_avx:
+  %fma_bit = and i32 %ecx1, 4096
+  %has_fma = icmp ne i32 %fma_bit, 0
+  %has_leaf7 = icmp uge i32 %max_leaf, 7
+  %try_avx2 = and i1 %has_fma, %has_leaf7
+  br i1 %try_avx2, label %check_avx2, label %store_1
+check_avx2:
+  %r7 = call { i32, i32, i32, i32 } asm sideeffect "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx},~{dirflag},~{fpsr},~{flags}"(i32 7, i32 0)
+  %ebx7 = extractvalue { i32, i32, i32, i32 } %r7, 1
+  %avx2_bit = and i32 %ebx7, 32
+  %has_avx2 = icmp ne i32 %avx2_bit, 0
+  %hw_t2 = select i1 %has_avx2, i32 2, i32 1
+  store i32 %hw_t2, ptr @__fef9_cpu_tier_cache, align 4
+  ret i32 %hw_t2
+store_0:
+  store i32 0, ptr @__fef9_cpu_tier_cache, align 4
+  ret i32 0
+store_1:
+  store i32 1, ptr @__fef9_cpu_tier_cache, align 4
+  ret i32 1
+}
+"#;
+
+const CPU_DISPATCH_PORTABLE_IR: &str = r#"define internal i32 @__fef9_cpu_tier() nounwind {
+entry:
+  ret i32 0
+}
+"#;
+
+const SIMD_MATMUL_DISPATCH_X86_IR: &str = r#"define internal void @__fef9_matmul_f64_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #20 {
+entry:
+  %tier = call i32 @__fef9_cpu_tier()
+  switch i32 %tier, label %sse2 [
+    i32 2, label %avx2_fma
+    i32 1, label %avx
+  ]
+avx2_fma:
+  call void @__fef9_matmul_f64_avx2_fma(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+avx:
+  call void @__fef9_matmul_f64_avx(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+sse2:
+  call void @__fef9_matmul_f64_sse2(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+}
+
+define internal void @__fef9_matmul_f64_sse2(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #20 {
+entry:
+  %jj = alloca i64, align 8
+  %kk = alloca i64, align 8
+  %ii = alloca i64, align 8
+  %j = alloca i64, align 8
+  %k = alloca i64, align 8
+  %i = alloca i64, align 8
+  store i64 0, ptr %jj, align 8
+  br label %jj.cond
+jj.cond:
+  %jjv = load i64, ptr %jj, align 8
+  %jjc = icmp slt i64 %jjv, %n
+  br i1 %jjc, label %jj.body, label %done
+jj.body:
+  %jj64 = add i64 %jjv, 64
+  %jend_c = icmp slt i64 %jj64, %n
+  %jend = select i1 %jend_c, i64 %jj64, i64 %n
+  store i64 0, ptr %kk, align 8
+  br label %kk.cond
+kk.cond:
+  %kkv = load i64, ptr %kk, align 8
+  %kkc = icmp slt i64 %kkv, %n
+  br i1 %kkc, label %kk.body, label %jj.step
+kk.body:
+  %kk64 = add i64 %kkv, 64
+  %kend_c = icmp slt i64 %kk64, %n
+  %kend = select i1 %kend_c, i64 %kk64, i64 %n
+  store i64 0, ptr %ii, align 8
+  br label %ii.cond
+ii.cond:
+  %iiv = load i64, ptr %ii, align 8
+  %iic = icmp slt i64 %iiv, %n
+  br i1 %iic, label %ii.body, label %kk.step
+ii.body:
+  %ii64 = add i64 %iiv, 64
+  %iend_c = icmp slt i64 %ii64, %n
+  %iend = select i1 %iend_c, i64 %ii64, i64 %n
+  store i64 %jjv, ptr %j, align 8
+  br label %j.cond
+j.cond:
+  %jv = load i64, ptr %j, align 8
+  %jc = icmp slt i64 %jv, %jend
+  br i1 %jc, label %j.body, label %ii.step
+j.body:
+  %jn = mul i64 %jv, %n
+  store i64 %kkv, ptr %k, align 8
+  br label %k.cond
+k.cond:
+  %kv = load i64, ptr %k, align 8
+  %kc = icmp slt i64 %kv, %kend
+  br i1 %kc, label %k.body, label %j.step
+k.body:
+  %kn = mul i64 %kv, %n
+  %bi = add i64 %jn, %kv
+  %bp = getelementptr inbounds double, ptr %b, i64 %bi
+  %bs = load double, ptr %bp, align 8
+  store i64 %iiv, ptr %i, align 8
+  br label %i.cond
+i.cond:
+  %iv = load i64, ptr %i, align 8
+  %ic = icmp slt i64 %iv, %iend
+  br i1 %ic, label %i.body, label %k.step
+i.body:
+  %ai = add i64 %kn, %iv
+  %oi = add i64 %jn, %iv
+  %ap = getelementptr inbounds double, ptr %a, i64 %ai
+  %op = getelementptr inbounds double, ptr %out, i64 %oi
+  %av = load double, ptr %ap, align 8
+  %ov = load double, ptr %op, align 8
+  %prod = fmul double %av, %bs
+  %sum = fadd double %ov, %prod
+  store double %sum, ptr %op, align 8
+  %inext = add i64 %iv, 1
+  store i64 %inext, ptr %i, align 8
+  br label %i.cond
+k.step:
+  %knext = add i64 %kv, 1
+  store i64 %knext, ptr %k, align 8
+  br label %k.cond
+j.step:
+  %jnext = add i64 %jv, 1
+  store i64 %jnext, ptr %j, align 8
+  br label %j.cond
+ii.step:
+  %iinext = add i64 %iiv, 64
+  store i64 %iinext, ptr %ii, align 8
+  br label %ii.cond
+kk.step:
+  %kknext = add i64 %kkv, 64
+  store i64 %kknext, ptr %kk, align 8
+  br label %kk.cond
+jj.step:
+  %jjnext = add i64 %jjv, 64
+  store i64 %jjnext, ptr %jj, align 8
+  br label %jj.cond
+done:
+  ret void
+}
+"#;
+
+const SIMD_MATMUL_F32_DISPATCH_X86_IR: &str = r#"define internal void @__fef9_matmul_f32_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #20 {
+entry:
+  %tier = call i32 @__fef9_cpu_tier()
+  switch i32 %tier, label %sse2 [
+    i32 2, label %avx2_fma
+    i32 1, label %avx
+  ]
+avx2_fma:
+  call void @__fef9_matmul_f32_avx2_fma(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+avx:
+  call void @__fef9_matmul_f32_avx(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+sse2:
+  call void @__fef9_matmul_f32_sse2(ptr %a, ptr %b, ptr %out, i64 %n)
+  ret void
+}
+
+define internal void @__fef9_matmul_f32_sse2(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #20 {
+entry:
+  %i = alloca i64, align 8
+  %k = alloca i64, align 8
+  %j = alloca i64, align 8
+  store i64 0, ptr %i, align 8
+  br label %si.cond
+si.cond:
+  %siv = load i64, ptr %i, align 8
+  %sic = icmp slt i64 %siv, %n
+  br i1 %sic, label %si.body, label %done
+si.body:
+  %sin = mul i64 %siv, %n
+  store i64 0, ptr %k, align 8
+  br label %sk.cond
+sk.cond:
+  %skv = load i64, ptr %k, align 8
+  %skc = icmp slt i64 %skv, %n
+  br i1 %skc, label %sk.body, label %si.step
+sk.body:
+  %skn = mul i64 %skv, %n
+  %sai = add i64 %sin, %skv
+  %sap = getelementptr inbounds float, ptr %a, i64 %sai
+  %sas = load float, ptr %sap, align 4
+  store i64 0, ptr %j, align 8
+  br label %sj.cond
+sj.cond:
+  %sjv = load i64, ptr %j, align 8
+  %sjc = icmp slt i64 %sjv, %n
+  br i1 %sjc, label %sj.body, label %sk.step
+sj.body:
+  %sbi = add i64 %skn, %sjv
+  %soi = add i64 %sin, %sjv
+  %sbp = getelementptr inbounds float, ptr %b, i64 %sbi
+  %sop = getelementptr inbounds float, ptr %out, i64 %soi
+  %sbv = load float, ptr %sbp, align 4
+  %sov = load float, ptr %sop, align 4
+  %sp = fmul float %sas, %sbv
+  %ss = fadd float %sov, %sp
+  store float %ss, ptr %sop, align 4
+  %sjn = add i64 %sjv, 1
+  store i64 %sjn, ptr %j, align 8
+  br label %sj.cond
+sk.step:
+  %sknx = add i64 %skv, 1
+  store i64 %sknx, ptr %k, align 8
+  br label %sk.cond
+si.step:
+  %sinx = add i64 %siv, 1
+  store i64 %sinx, ptr %i, align 8
+  br label %si.cond
+done:
+  ret void
+}
 "#;
 
 const SIMD_MATMUL_HELPER_IR: &str = r#"define internal void @__fef9_matmul_f64_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) nounwind {
@@ -774,6 +1133,7 @@ pub struct LlvmEmitter {
     uses_trap: bool,
     uses_fmuladd: bool,
     uses_fmuladd_f32: bool,
+    uses_cpu_dispatch: bool,
     uses_rsqrt: bool,
     uses_file_io: bool,
     uses_i128_div: bool,
@@ -850,6 +1210,7 @@ impl LlvmEmitter {
             uses_trap: false,
             uses_fmuladd: false,
             uses_fmuladd_f32: false,
+            uses_cpu_dispatch: false,
             uses_rsqrt: false,
             uses_file_io: false,
             uses_i128_div: false,
@@ -1154,7 +1515,7 @@ impl LlvmEmitter {
         } else {
             program
         };
-        writeln!(self.header, "; Generated by fef9c 1.0.0 (LLVM 20 Backend)").unwrap();
+        writeln!(self.header, "; Generated by fef9c {} (LLVM 20 Backend)", env!("CARGO_PKG_VERSION")).unwrap();
         writeln!(self.header, "; Mode: {:?}", self.mode).unwrap();
         writeln!(self.header, "target triple = \"{}\"\n", self.target_triple).unwrap();
 
@@ -1317,6 +1678,17 @@ impl LlvmEmitter {
         }
 
         let only_mod_owned = self.only_module.clone();
+        let reachable_opt: Option<HashSet<String>> = if only_mod_owned.is_none() {
+            Some(compute_reachable_fns(program, &all_fns))
+        } else {
+            None
+        };
+        let emitted_est = reachable_opt
+            .as_ref()
+            .map(|s| s.len())
+            .unwrap_or(all_fns.len())
+            .min(30_000);
+        self.body.reserve(emitted_est.saturating_mul(128));
         for f in &all_fns {
             if let Some(ref target_mod) = only_mod_owned {
                 let owner = program.fn_module.get(&f.name).map(String::as_str).unwrap_or("root");
@@ -1325,6 +1697,10 @@ impl LlvmEmitter {
                     let ret_t = if is_c_main { TypeExpr::I32 } else { f.ret_type.clone() };
                     let ps: Vec<String> = f.params.iter().map(|(_, t)| t.to_llvm()).collect();
                     writeln!(self.header, "declare {} @{}({})", ret_t.to_llvm(), f.name, ps.join(", ")).unwrap();
+                    continue;
+                }
+            } else if let Some(ref reachable) = reachable_opt {
+                if !reachable.contains(&f.name) {
                     continue;
                 }
             }
@@ -1590,13 +1966,61 @@ impl LlvmEmitter {
         if self.uses_trap {
             writeln!(out, "declare void @llvm.trap() noreturn").unwrap();
         }
+        let is_x86_64 = self.target_triple.starts_with("x86_64");
+        let need_dispatch = self.uses_cpu_dispatch || self.uses_fmuladd || self.uses_fmuladd_f32;
+        if need_dispatch && is_x86_64 {
+            if self.mode == CompileMode::Managed && !out.contains("declare ptr @getenv(") {
+                writeln!(out, "declare ptr @getenv(ptr)").unwrap();
+            }
+            writeln!(out, "\n{}", CPU_DISPATCH_ATTRS_X86_IR).unwrap();
+            if self.mode == CompileMode::Managed {
+                writeln!(out, "\n{}", CPU_DISPATCH_X86_MANAGED_IR).unwrap();
+            } else {
+                writeln!(out, "\n{}", CPU_DISPATCH_X86_BARE_IR).unwrap();
+            }
+        } else if need_dispatch {
+            writeln!(out, "\n{}", CPU_DISPATCH_PORTABLE_IR).unwrap();
+        }
         if self.uses_fmuladd {
             writeln!(
                 out,
                 "declare <4 x double> @llvm.fmuladd.v4f64(<4 x double>, <4 x double>, <4 x double>)"
             )
             .unwrap();
-            writeln!(out, "\n{}", SIMD_MATMUL_HELPER_IR).unwrap();
+            if is_x86_64 {
+                let avx2_ir = SIMD_MATMUL_HELPER_IR.replacen(
+                    "define internal void @__fef9_matmul_f64_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) nounwind {",
+                    "define internal void @__fef9_matmul_f64_avx2_fma(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #22 {",
+                    1,
+                );
+                let avx_ir = SIMD_MATMUL_HELPER_IR
+                    .replacen(
+                        "define internal void @__fef9_matmul_f64_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) nounwind {",
+                        "define internal void @__fef9_matmul_f64_avx(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #21 {",
+                        1,
+                    )
+                    .replace(
+                        "%f0 = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %av, <4 x double> %bv0, <4 x double> %r0)",
+                        "%m0 = fmul <4 x double> %av, %bv0\n  %f0 = fadd <4 x double> %m0, %r0",
+                    )
+                    .replace(
+                        "%f1 = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %av, <4 x double> %bv1, <4 x double> %r1)",
+                        "%m1 = fmul <4 x double> %av, %bv1\n  %f1 = fadd <4 x double> %m1, %r1",
+                    )
+                    .replace(
+                        "%f2 = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %av, <4 x double> %bv2, <4 x double> %r2)",
+                        "%m2 = fmul <4 x double> %av, %bv2\n  %f2 = fadd <4 x double> %m2, %r2",
+                    )
+                    .replace(
+                        "%f3 = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %av, <4 x double> %bv3, <4 x double> %r3)",
+                        "%m3 = fmul <4 x double> %av, %bv3\n  %f3 = fadd <4 x double> %m3, %r3",
+                    );
+                writeln!(out, "\n{}", SIMD_MATMUL_DISPATCH_X86_IR).unwrap();
+                writeln!(out, "\n{}", avx_ir).unwrap();
+                writeln!(out, "\n{}", avx2_ir).unwrap();
+            } else {
+                writeln!(out, "\n{}", SIMD_MATMUL_HELPER_IR).unwrap();
+            }
         }
         if self.uses_fmuladd_f32 {
             writeln!(
@@ -1604,7 +2028,28 @@ impl LlvmEmitter {
                 "declare <8 x float> @llvm.fmuladd.v8f32(<8 x float>, <8 x float>, <8 x float>)"
             )
             .unwrap();
-            writeln!(out, "\n{}", SIMD_MATMUL_F32_HELPER_IR).unwrap();
+            if is_x86_64 {
+                let avx2_ir = SIMD_MATMUL_F32_HELPER_IR.replacen(
+                    "define internal void @__fef9_matmul_f32_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) nounwind {",
+                    "define internal void @__fef9_matmul_f32_avx2_fma(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #22 {",
+                    1,
+                );
+                let avx_ir = SIMD_MATMUL_F32_HELPER_IR
+                    .replacen(
+                        "define internal void @__fef9_matmul_f32_simd(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) nounwind {",
+                        "define internal void @__fef9_matmul_f32_avx(ptr noalias readonly %a, ptr noalias readonly %b, ptr noalias %out, i64 %n) #21 {",
+                        1,
+                    )
+                    .replace(
+                        "%nv = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv, <8 x float> %ov)",
+                        "%mv = fmul <8 x float> %av, %bv\n  %nv = fadd <8 x float> %mv, %ov",
+                    );
+                writeln!(out, "\n{}", SIMD_MATMUL_F32_DISPATCH_X86_IR).unwrap();
+                writeln!(out, "\n{}", avx_ir).unwrap();
+                writeln!(out, "\n{}", avx2_ir).unwrap();
+            } else {
+                writeln!(out, "\n{}", SIMD_MATMUL_F32_HELPER_IR).unwrap();
+            }
         }
         if self.uses_i128_div || self.uses_print_i128 {
             writeln!(out, "\n{}", I128_DIV_HELPERS_IR).unwrap();
@@ -1752,7 +2197,25 @@ impl LlvmEmitter {
         .unwrap();
         writeln!(saved_body, "entry:").unwrap();
 
+        let mut non_ssa_params: HashSet<String> = HashSet::new();
+        if !self.emit_debug {
+            collect_non_ssa_params(&func.stmts, &mut non_ssa_params);
+            for pc in &func.pre_conds {
+                collect_non_ssa_params_expr(pc, &mut non_ssa_params);
+            }
+            for (_, pc) in &func.post_conds {
+                collect_non_ssa_params_expr(pc, &mut non_ssa_params);
+            }
+        }
         for (idx, (p, t)) in func.params.iter().enumerate() {
+            let is_scalar = t.is_int() || t.is_float() || *t == TypeExpr::Bool;
+            if !self.emit_debug && is_scalar && !non_ssa_params.contains(p) {
+                self.locals.insert(
+                    p.clone(),
+                    LocalVar { ptr_reg: format!("%arg.{}", p), ty: t.clone(), is_ssa_val: true },
+                );
+                continue;
+            }
             let slot = self.fresh_reg(p);
             let lt = t.to_llvm();
             self.emit_alloca(&slot, &lt, 8);
@@ -1776,7 +2239,7 @@ impl LlvmEmitter {
             } else {
                 writeln!(self.body, "  store {} %arg.{}, ptr {}, align 8", lt, p, slot).unwrap();
             }
-            self.locals.insert(p.clone(), LocalVar { ptr_reg: slot, ty: t.clone() });
+            self.locals.insert(p.clone(), LocalVar { ptr_reg: slot, ty: t.clone(), is_ssa_val: false });
         }
 
         // Runtime noalias checks for pure fn pointers and mutable slices under --check-ub
@@ -1952,9 +2415,14 @@ impl LlvmEmitter {
 
     fn emit_drop_value(&mut self, slot_ptr: &str, ty: &TypeExpr) {
         if let TypeExpr::Named(sn) = ty.clone() {
+            if sn == "__ArenaBase" {
+                let bp = self.fresh_reg("arena.free");
+                writeln!(self.body, "  {} = load ptr, ptr {}, align 8", bp, slot_ptr).unwrap();
+                writeln!(self.body, "  call void @free(ptr {})", bp).unwrap();
+                return;
+            }
             if let Some(dfn) = self.drop_fns.get(&sn).cloned() {
                 writeln!(self.body, "  call void @{}(ptr {})", dfn, slot_ptr).unwrap();
-                return;
             }
             if let Some(sdecl) = self.structs.get(&sn).cloned() {
                 for (i, f) in sdecl.fields.iter().enumerate().rev() {
@@ -2092,8 +2560,17 @@ impl LlvmEmitter {
     fn emit_lvalue_ptr(&mut self, expr: &Expr) -> (String, TypeExpr) {
         match expr {
             Expr::Ident(name) => {
-                if let Some(lv) = self.locals.get(name) {
-                    (lv.ptr_reg.clone(), lv.ty.clone())
+                if let Some(lv) = self.locals.get(name).cloned() {
+                    if lv.is_ssa_val {
+                        let slot = self.fresh_reg(name);
+                        let lt = lv.ty.to_llvm();
+                        self.emit_alloca(&slot, &lt, 8);
+                        writeln!(self.body, "  store {} {}, ptr {}, align 8", lt, lv.ptr_reg, slot).unwrap();
+                        self.locals.insert(name.clone(), LocalVar { ptr_reg: slot.clone(), ty: lv.ty.clone(), is_ssa_val: false });
+                        (slot, lv.ty)
+                    } else {
+                        (lv.ptr_reg, lv.ty)
+                    }
                 } else if let Some(gt) = self.globals.get(name) {
                     (format!("@{}", name), gt.clone())
                 } else {
@@ -2399,13 +2876,26 @@ impl LlvmEmitter {
                 let (sr, st) = self.emit_expr(size_bytes);
                 let cap = self.emit_coerce(sr, &st, &TypeExpr::I64);
                 let base = self.fresh_reg(&format!("arena.{}.base", name));
+                let base_slot = self.fresh_reg(&format!("arena.{}.slot", name));
                 let cur_ptr = self.fresh_reg(&format!("arena.{}.cur", name));
+                let flag_ptr = self.fresh_reg(&format!("dflag.arena.{}", name));
                 writeln!(self.body, "  {} = call ptr @calloc(i64 1, i64 {})", base, cap).unwrap();
+                self.emit_alloca(&base_slot, "ptr", 8);
+                writeln!(self.body, "  store ptr {}, ptr {}, align 8", base, base_slot).unwrap();
                 self.emit_alloca(&cur_ptr, "i64", 8);
                 writeln!(self.body, "  store i64 0, ptr {}, align 8", cur_ptr).unwrap();
+                self.emit_alloca(&flag_ptr, "i1", 1);
+                writeln!(self.body, "  store i1 1, ptr {}, align 1", flag_ptr).unwrap();
+                let entry = DropEntry {
+                    name: format!("__arena_{}", name),
+                    slot_ptr: base_slot,
+                    ty: TypeExpr::Named("__ArenaBase".into()),
+                    flag_ptr,
+                };
+                self.drop_scopes.push(vec![entry.clone()]);
                 let prev = self.arenas.insert(
                     name.clone(),
-                    ArenaInfo { base_reg: base.clone(), cursor_ptr: cur_ptr, cap_reg: cap },
+                    ArenaInfo { base_reg: base, cursor_ptr: cur_ptr, cap_reg: cap },
                 );
                 let term = self.emit_block(body);
                 if let Some(p) = prev {
@@ -2413,8 +2903,9 @@ impl LlvmEmitter {
                 } else {
                     self.arenas.remove(name);
                 }
+                self.drop_scopes.pop();
                 if !term {
-                    writeln!(self.body, "  call void @free(ptr {})", base).unwrap();
+                    self.emit_drop_entry(&entry);
                 }
                 term
             }
@@ -2448,7 +2939,7 @@ impl LlvmEmitter {
                         let ni = self.fresh_reg("ani");
                         writeln!(self.body, "  {} = add i64 {}, 1\n  store i64 {}, ptr {}\n  br label %{}\n{}:", ni, iv, ni, i_slot, lc, le).unwrap();
                     }
-                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: arr_ty });
+                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: arr_ty, is_ssa_val: false });
                     return false;
                 }
                 if let Expr::ArrayLit(items) = value {
@@ -2480,7 +2971,7 @@ impl LlvmEmitter {
                         writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i64 0, i64 {}", ep, store_ty.to_llvm(), slot, i).unwrap();
                         writeln!(self.body, "  store {} {}, ptr {}", elem.to_llvm(), vc, ep).unwrap();
                     }
-                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: store_ty });
+                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: store_ty, is_ssa_val: false });
                     return false;
                 }
                 if let (Some(TypeExpr::Matrix { elem, rows, cols, col_major, .. }), Expr::ArrayRepeat { value: rv, .. }) = (ty, value) {
@@ -2502,7 +2993,7 @@ impl LlvmEmitter {
                         writeln!(self.body, "  {} = getelementptr inbounds {}, ptr {}, i64 0, i64 {}", ep, mat_ty.to_llvm(), slot, i).unwrap();
                         writeln!(self.body, "  store {} {}, ptr {}", elem.to_llvm(), vc, ep).unwrap();
                     }
-                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: mat_ty });
+                    self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: mat_ty, is_ssa_val: false });
                     return false;
                 }
                 if let Some(TypeExpr::Slice { elem, is_mut }) = ty {
@@ -2517,7 +3008,7 @@ impl LlvmEmitter {
                                 writeln!(self.body, "  {} = insertvalue {{ ptr, i64 }} undef, ptr {}, 0", s0, lv.ptr_reg).unwrap();
                                 writeln!(self.body, "  {} = insertvalue {{ ptr, i64 }} {}, i64 {}, 1", s1, s0, len).unwrap();
                                 writeln!(self.body, "  store {{ ptr, i64 }} {}, ptr {}, align 8", s1, slot).unwrap();
-                                self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: sl_ty });
+                                self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: sl_ty, is_ssa_val: false });
                                 return false;
                             }
                         }
@@ -2540,7 +3031,7 @@ impl LlvmEmitter {
                         top.push(DropEntry { name: name.clone(), slot_ptr: slot.clone(), ty: final_ty.clone(), flag_ptr: fslot });
                     }
                 }
-                self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: final_ty });
+                self.locals.insert(name.clone(), LocalVar { ptr_reg: slot, ty: final_ty, is_ssa_val: false });
                 false
             }
             Stmt::Assign { target, op, value } => {
@@ -2699,7 +3190,7 @@ impl LlvmEmitter {
                 let slot = self.fresh_reg(var);
                 self.emit_alloca(&slot, &iter_ty.to_llvm(), 8);
                 writeln!(self.body, "  store {} {}, ptr {}", iter_ty.to_llvm(), s_val, slot).unwrap();
-                let prev = self.locals.insert(var.clone(), LocalVar { ptr_reg: slot.clone(), ty: iter_ty.clone() });
+                let prev = self.locals.insert(var.clone(), LocalVar { ptr_reg: slot.clone(), ty: iter_ty.clone(), is_ssa_val: false });
 
                 let cl = self.fresh_label("for.cond");
                 let bl = self.fresh_label("for.body");
@@ -2757,7 +3248,7 @@ impl LlvmEmitter {
                                 let rslot = self.fresh_reg("post.res");
                                 self.emit_alloca(&rslot, &target.to_llvm(), 8);
                                 writeln!(self.body, "  store {} {}, ptr {}, align 8", target.to_llvm(), vc, rslot).unwrap();
-                                self.locals.insert(rn.clone(), LocalVar { ptr_reg: rslot, ty: target.clone() })
+                                self.locals.insert(rn.clone(), LocalVar { ptr_reg: rslot, ty: target.clone(), is_ssa_val: false })
                             } else {
                                 None
                             };
@@ -2896,6 +3387,9 @@ impl LlvmEmitter {
                     return (cv.to_string(), TypeExpr::I64);
                 }
                 if let Some(lv) = self.locals.get(name).cloned() {
+                    if lv.is_ssa_val {
+                        return (lv.ptr_reg, lv.ty);
+                    }
                     let dst = self.fresh_reg("ld");
                     writeln!(self.body, "  {} = load {}, ptr {}", dst, lv.ty.to_llvm(), lv.ptr_reg).unwrap();
                     return (dst, lv.ty);
@@ -3188,6 +3682,9 @@ impl LlvmEmitter {
                             writeln!(self.body, "  {} = and i64 {}, {}", aligned, pad, inv as i64).unwrap();
                             writeln!(self.body, "  {} = add i64 {}, {}", next, aligned, sz).unwrap();
                             writeln!(self.body, "  {} = icmp ugt i64 {}, {}", ovf, next, arena.cap_reg).unwrap();
+                            if self.check_ub {
+                                self.emit_ub_trap(&ovf, "E0702", "Scoped arena capacity overflow");
+                            }
                             writeln!(self.body, "  {} = select i1 {}, i64 0, i64 {}", safe_al, ovf, aligned).unwrap();
                             writeln!(self.body, "  {} = add i64 {}, {}", safe_nx, safe_al, sz).unwrap();
                             writeln!(self.body, "  store i64 {}, ptr {}, align 8", safe_nx, arena.cursor_ptr).unwrap();
@@ -3325,6 +3822,12 @@ impl LlvmEmitter {
             return ("0".into(), TypeExpr::I64);
         }
         match callee {
+            "cpu_dispatch_tier" => {
+                self.uses_cpu_dispatch = true;
+                let t = self.fresh_reg("ctier");
+                writeln!(self.body, "  {} = call i32 @__fef9_cpu_tier()", t).unwrap();
+                return (t, TypeExpr::I32);
+            }
             "matmul_f64" | "matmul_f64_colmajor" | "matmul_f32" => {
                 if !need_args(self, 4) { return ("0".into(), TypeExpr::Void); }
                 let (ar, _) = self.emit_expr(&args[0].1);
@@ -4454,6 +4957,29 @@ impl LlvmEmitter {
                 return ("0".into(), TypeExpr::Void);
             }
         }
+        if let Some(mty) = callee.strip_prefix("needs_drop__") {
+            let ty = parse_mangled_type(mty);
+            let flag = if self.is_droppable_ty(&ty) { "1" } else { "0" };
+            return (flag.into(), TypeExpr::Bool);
+        }
+        if callee == "arena_trap" {
+            let cont_lbl = self.fresh_label("arena.cont");
+            if self.mode == CompileMode::Managed {
+                self.uses_puts = true;
+                self.uses_exit = true;
+                if let Some((_, a0)) = args.first() {
+                    let (mr, mt) = self.emit_expr(a0);
+                    let mp = self.emit_coerce(mr, &mt, &TypeExpr::Ptr(Box::new(TypeExpr::U8)));
+                    writeln!(self.body, "  call i32 @puts(ptr {})", mp).unwrap();
+                }
+                writeln!(self.body, "  call void @exit(i32 102)\n  unreachable").unwrap();
+            } else {
+                self.uses_trap = true;
+                writeln!(self.body, "  call void @llvm.trap()\n  unreachable").unwrap();
+            }
+            writeln!(self.body, "{}:", cont_lbl).unwrap();
+            return ("0".into(), TypeExpr::Void);
+        }
         if let Some(mty) = callee.strip_prefix("slice_from_raw__") {
             let elem = parse_mangled_type(mty);
             if args.len() >= 2 {
@@ -4778,15 +5304,20 @@ impl LlvmEmitter {
             "0".to_string()
         };
 
-        if self.check_ub {
+        if let Some(ref bl) = base_len_opt {
             let bad_order = self.fresh_reg("slbad");
             writeln!(self.body, "  {} = icmp ugt i64 {}, {}", bad_order, lo, hi).unwrap();
             self.emit_ub_trap(&bad_order, "E0702", "Invalid slice range (start > end)");
-            if let Some(ref bl) = base_len_opt {
-                let bad_hi = self.fresh_reg("slhi");
-                writeln!(self.body, "  {} = icmp ugt i64 {}, {}", bad_hi, hi, bl).unwrap();
-                self.emit_ub_trap(&bad_hi, "E0702", "Slice end out of bounds");
-            }
+            let bad_hi = self.fresh_reg("slhi");
+            writeln!(self.body, "  {} = icmp ugt i64 {}, {}", bad_hi, hi, bl).unwrap();
+            self.emit_ub_trap(&bad_hi, "E0702", "Slice end out of bounds");
+        } else {
+            let bad_lo = self.fresh_reg("sllo_neg");
+            writeln!(self.body, "  {} = icmp slt i64 {}, 0", bad_lo, lo).unwrap();
+            self.emit_ub_trap(&bad_lo, "E0702", "Invalid slice range (negative start)");
+            let bad_order = self.fresh_reg("slbad");
+            writeln!(self.body, "  {} = icmp ugt i64 {}, {}", bad_order, lo, hi).unwrap();
+            self.emit_ub_trap(&bad_order, "E0702", "Invalid slice range (start > end)");
         }
 
         let new_len = self.fresh_reg("sllen");
@@ -5139,7 +5670,7 @@ impl LlvmEmitter {
                 let slot = this.fresh_reg(name);
                 this.emit_alloca(&slot, &ty.to_llvm(), 8);
                 writeln!(this.body, "  store {} {}, ptr {}", ty.to_llvm(), reg, slot).unwrap();
-                let prev = this.locals.insert(name.to_string(), LocalVar { ptr_reg: slot, ty });
+                let prev = this.locals.insert(name.to_string(), LocalVar { ptr_reg: slot, ty, is_ssa_val: false });
                 saved.push((name.to_string(), prev));
             };
 
@@ -5301,6 +5832,464 @@ impl LlvmEmitter {
     }
 }
 
+fn collect_non_ssa_params(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Let { value, .. } => collect_non_ssa_params_expr(value, out),
+            Stmt::Assign { target, value, .. } => {
+                if let Some(root) = assign_root_ident(target) {
+                    out.insert(root.to_string());
+                }
+                collect_non_ssa_params_expr(target, out);
+                collect_non_ssa_params_expr(value, out);
+            }
+            Stmt::Expr(e) | Stmt::Return(Some(e)) => collect_non_ssa_params_expr(e, out),
+            Stmt::If { cond, then_body, else_body } => {
+                collect_non_ssa_params_expr(cond, out);
+                collect_non_ssa_params(then_body, out);
+                collect_non_ssa_params(else_body, out);
+            }
+            Stmt::While { cond, body } => {
+                collect_non_ssa_params_expr(cond, out);
+                collect_non_ssa_params(body, out);
+            }
+            Stmt::Loop { body } | Stmt::Unsafe(body) => collect_non_ssa_params(body, out),
+            Stmt::Arena { size_bytes, body, .. } => {
+                collect_non_ssa_params_expr(size_bytes, out);
+                collect_non_ssa_params(body, out);
+            }
+            Stmt::For { var, start, end, body } => {
+                out.insert(var.clone());
+                collect_non_ssa_params_expr(start, out);
+                collect_non_ssa_params_expr(end, out);
+                collect_non_ssa_params(body, out);
+            }
+            Stmt::Match { expr, arms } => {
+                collect_non_ssa_params_expr(expr, out);
+                for a in arms {
+                    if let Pattern::Literal(ref p) = a.pat {
+                        collect_non_ssa_params_expr(p, out);
+                    }
+                    if let Some(ref g) = a.guard {
+                        collect_non_ssa_params_expr(g, out);
+                    }
+                    collect_non_ssa_params(&a.body, out);
+                }
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+}
+
+fn assign_root_ident(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident(n) => Some(n.as_str()),
+        Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::MultiIndex { base, .. } => {
+            assign_root_ident(base)
+        }
+        _ => None,
+    }
+}
+
+fn collect_non_ssa_params_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Unary { op, operand } if *op == "&" || *op == "&mut" => {
+            if let Some(root) = assign_root_ident(operand) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(operand, out);
+        }
+        Expr::Unary { operand, .. } => collect_non_ssa_params_expr(operand, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_non_ssa_params_expr(lhs, out);
+            collect_non_ssa_params_expr(rhs, out);
+        }
+        Expr::Cast { expr: inner, .. } | Expr::Try(inner) | Expr::Await(inner) => {
+            collect_non_ssa_params_expr(inner, out);
+        }
+        Expr::Call { args, .. } => {
+            for (_, a) in args {
+                collect_non_ssa_params_expr(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            if let Some(root) = assign_root_ident(receiver) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(receiver, out);
+            for (_, a) in args {
+                collect_non_ssa_params_expr(a, out);
+            }
+        }
+        Expr::Field { base, .. } => {
+            if let Some(root) = assign_root_ident(base) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(base, out);
+        }
+        Expr::Index { base, index } => {
+            if let Some(root) = assign_root_ident(base) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(base, out);
+            collect_non_ssa_params_expr(index, out);
+        }
+        Expr::Slice { base, start, end } => {
+            if let Some(root) = assign_root_ident(base) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(base, out);
+            if let Some(s) = start {
+                collect_non_ssa_params_expr(s, out);
+            }
+            if let Some(e) = end {
+                collect_non_ssa_params_expr(e, out);
+            }
+        }
+        Expr::MultiIndex { base, row, col } => {
+            if let Some(root) = assign_root_ident(base) {
+                out.insert(root.to_string());
+            }
+            collect_non_ssa_params_expr(base, out);
+            collect_non_ssa_params_expr(row, out);
+            collect_non_ssa_params_expr(col, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_non_ssa_params_expr(v, out);
+            }
+        }
+        Expr::EnumLit { tuple_args, struct_fields, .. } => {
+            for a in tuple_args {
+                collect_non_ssa_params_expr(a, out);
+            }
+            for (_, v) in struct_fields {
+                collect_non_ssa_params_expr(v, out);
+            }
+        }
+        Expr::Match { expr: scrut, arms } => {
+            collect_non_ssa_params_expr(scrut, out);
+            for a in arms {
+                if let Pattern::Literal(ref p) = a.pat {
+                    collect_non_ssa_params_expr(p, out);
+                }
+                if let Some(ref g) = a.guard {
+                    collect_non_ssa_params_expr(g, out);
+                }
+                collect_non_ssa_params(&a.body, out);
+            }
+        }
+        Expr::Closure { body, .. } => collect_non_ssa_params(body, out),
+        Expr::ArrayLit(items) => {
+            for it in items {
+                collect_non_ssa_params_expr(it, out);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => collect_non_ssa_params_expr(value, out),
+        _ => {}
+    }
+}
+
+fn compute_reachable_fns<'a>(program: &'a Program, all_fns: &[&'a FnDecl]) -> HashSet<String> {
+    use std::collections::VecDeque;
+
+    let mut fn_by_name: HashMap<&'a str, &'a FnDecl> = HashMap::with_capacity(all_fns.len());
+    let mut method_to_fns: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for &f in all_fns {
+        fn_by_name.insert(f.name.as_str(), f);
+        if let Some((_, m)) = f.name.rsplit_once("__") {
+            method_to_fns.entry(m).or_default().push(f.name.as_str());
+        }
+    }
+    let struct_by_name: HashMap<&'a str, &'a StructDecl> =
+        program.structs.iter().map(|s| (s.name.as_str(), s)).collect();
+
+    let mut reachable: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<&'a str> = VecDeque::new();
+    let mut seen_structs: HashSet<&'a str> = HashSet::new();
+
+    for &f in all_fns {
+        if f.name == "main"
+            || f.name == "kernel_main"
+            || f.is_pub
+            || f.is_no_mangle
+            || f.is_export_c
+            || f.is_test
+        {
+            if reachable.insert(f.name.clone()) {
+                queue.push_back(f.name.as_str());
+            }
+        }
+    }
+
+    fn visit_ty<'a>(
+        ty: &'a TypeExpr,
+        struct_by_name: &HashMap<&'a str, &'a StructDecl>,
+        fn_by_name: &HashMap<&'a str, &'a FnDecl>,
+        seen_structs: &mut HashSet<&'a str>,
+        reachable: &mut HashSet<String>,
+        queue: &mut VecDeque<&'a str>,
+    ) {
+        match ty {
+            TypeExpr::Named(n) => {
+                if let Some(&sd) = struct_by_name.get(n.as_str()) {
+                    if seen_structs.insert(sd.name.as_str()) {
+                        let drop_name = format!("{}__drop", sd.name);
+                        if let Some(&dfd) = fn_by_name.get(drop_name.as_str()) {
+                            if reachable.insert(dfd.name.clone()) {
+                                queue.push_back(dfd.name.as_str());
+                            }
+                        }
+                        for fld in &sd.fields {
+                            visit_ty(&fld.ty, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                        }
+                    }
+                }
+            }
+            TypeExpr::Ptr(inner) => {
+                visit_ty(inner, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+            }
+            TypeExpr::Slice { elem, .. }
+            | TypeExpr::Array { elem, .. }
+            | TypeExpr::Matrix { elem, .. } => {
+                visit_ty(elem, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+            }
+            TypeExpr::FnPtr { params, ret } => {
+                for p in params {
+                    visit_ty(p, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                }
+                visit_ty(ret, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+            }
+            TypeExpr::Generic { args, .. } => {
+                for a in args {
+                    visit_ty(a, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_expr<'a>(
+        e: &'a Expr,
+        struct_by_name: &HashMap<&'a str, &'a StructDecl>,
+        fn_by_name: &HashMap<&'a str, &'a FnDecl>,
+        method_to_fns: &HashMap<&'a str, Vec<&'a str>>,
+        seen_structs: &mut HashSet<&'a str>,
+        reachable: &mut HashSet<String>,
+        queue: &mut VecDeque<&'a str>,
+    ) {
+        match e {
+            Expr::Ident(n) => {
+                if let Some(&fd) = fn_by_name.get(n.as_str()) {
+                    if reachable.insert(fd.name.clone()) {
+                        queue.push_back(fd.name.as_str());
+                    }
+                }
+            }
+            Expr::Call { callee, args, type_args } => {
+                if let Some(&fd) = fn_by_name.get(callee.as_str()) {
+                    if reachable.insert(fd.name.clone()) {
+                        queue.push_back(fd.name.as_str());
+                    }
+                }
+                for ta in type_args {
+                    visit_ty(ta, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                }
+                for (_, a) in args {
+                    visit_expr(a, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::MethodCall { receiver, method, args } => {
+                if let Some(cands) = method_to_fns.get(method.as_str()) {
+                    for &cn in cands {
+                        if let Some(&fd) = fn_by_name.get(cn) {
+                            if reachable.insert(fd.name.clone()) {
+                                queue.push_back(fd.name.as_str());
+                            }
+                        }
+                    }
+                }
+                visit_expr(receiver, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                for (_, a) in args {
+                    visit_expr(a, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::StructLit { name, fields, type_args } => {
+                if let Some(&sd) = struct_by_name.get(name.as_str()) {
+                    if seen_structs.insert(sd.name.as_str()) {
+                        let drop_name = format!("{}__drop", sd.name);
+                        if let Some(&dfd) = fn_by_name.get(drop_name.as_str()) {
+                            if reachable.insert(dfd.name.clone()) {
+                                queue.push_back(dfd.name.as_str());
+                            }
+                        }
+                        for fld in &sd.fields {
+                            visit_ty(&fld.ty, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                        }
+                    }
+                }
+                for ta in type_args {
+                    visit_ty(ta, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                }
+                for (_, v) in fields {
+                    visit_expr(v, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::EnumLit { tuple_args, struct_fields, type_args, .. } => {
+                for ta in type_args {
+                    visit_ty(ta, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                }
+                for a in tuple_args {
+                    visit_expr(a, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                for (_, v) in struct_fields {
+                    visit_expr(v, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                visit_expr(lhs, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                visit_expr(rhs, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Unary { operand, .. } => {
+                visit_expr(operand, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Cast { expr: inner, ty } => {
+                visit_expr(inner, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                visit_ty(ty, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+            }
+            Expr::Try(inner) | Expr::Await(inner) => {
+                visit_expr(inner, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Field { base, .. } => {
+                visit_expr(base, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Index { base, index } => {
+                visit_expr(base, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                visit_expr(index, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Slice { base, start, end } => {
+                visit_expr(base, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                if let Some(s) = start {
+                    visit_expr(s, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                if let Some(en) = end {
+                    visit_expr(en, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::MultiIndex { base, row, col } => {
+                visit_expr(base, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                visit_expr(row, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                visit_expr(col, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::Match { expr: scrut, arms } => {
+                visit_expr(scrut, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                for a in arms {
+                    if let Pattern::Literal(ref p) = a.pat {
+                        visit_expr(p, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    }
+                    if let Some(ref g) = a.guard {
+                        visit_expr(g, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    }
+                    visit_stmts(&a.body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::Closure { body, .. } => {
+                visit_stmts(body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::ArrayLit(items) => {
+                for it in items {
+                    visit_expr(it, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+            }
+            Expr::ArrayRepeat { value, .. } => {
+                visit_expr(value, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+            }
+            Expr::SizeOf(ty) => {
+                visit_ty(ty, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_stmts<'a>(
+        stmts: &'a [Stmt],
+        struct_by_name: &HashMap<&'a str, &'a StructDecl>,
+        fn_by_name: &HashMap<&'a str, &'a FnDecl>,
+        method_to_fns: &HashMap<&'a str, Vec<&'a str>>,
+        seen_structs: &mut HashSet<&'a str>,
+        reachable: &mut HashSet<String>,
+        queue: &mut VecDeque<&'a str>,
+    ) {
+        for s in stmts {
+            match s {
+                Stmt::Let { ty, value, .. } => {
+                    if let Some(t) = ty {
+                        visit_ty(t, struct_by_name, fn_by_name, seen_structs, reachable, queue);
+                    }
+                    visit_expr(value, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    visit_expr(target, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_expr(value, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e)) => {
+                    visit_expr(e, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::If { cond, then_body, else_body } => {
+                    visit_expr(cond, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_stmts(then_body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_stmts(else_body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::While { cond, body } => {
+                    visit_expr(cond, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_stmts(body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::Loop { body } | Stmt::Unsafe(body) => {
+                    visit_stmts(body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::Arena { size_bytes, body, .. } => {
+                    visit_expr(size_bytes, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_stmts(body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::For { start, end, body, .. } => {
+                    visit_expr(start, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_expr(end, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    visit_stmts(body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                }
+                Stmt::Match { expr, arms } => {
+                    visit_expr(expr, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    for a in arms {
+                        if let Pattern::Literal(ref p) = a.pat {
+                            visit_expr(p, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                        }
+                        if let Some(ref g) = a.guard {
+                            visit_expr(g, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                        }
+                        visit_stmts(&a.body, struct_by_name, fn_by_name, method_to_fns, seen_structs, reachable, queue);
+                    }
+                }
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            }
+        }
+    }
+
+    while let Some(name) = queue.pop_front() {
+        let Some(&fd) = fn_by_name.get(name) else { continue };
+        for (_, pt) in &fd.params {
+            visit_ty(pt, &struct_by_name, &fn_by_name, &mut seen_structs, &mut reachable, &mut queue);
+        }
+        visit_ty(&fd.ret_type, &struct_by_name, &fn_by_name, &mut seen_structs, &mut reachable, &mut queue);
+        for pc in &fd.pre_conds {
+            visit_expr(pc, &struct_by_name, &fn_by_name, &method_to_fns, &mut seen_structs, &mut reachable, &mut queue);
+        }
+        for (_, pc) in &fd.post_conds {
+            visit_expr(pc, &struct_by_name, &fn_by_name, &method_to_fns, &mut seen_structs, &mut reachable, &mut queue);
+        }
+        visit_stmts(&fd.stmts, &struct_by_name, &fn_by_name, &method_to_fns, &mut seen_structs, &mut reachable, &mut queue);
+    }
+    reachable
+}
+
 fn needs_monomorph(program: &Program) -> bool {
     if program.structs.iter().any(|s| !s.generics.is_empty() || s.is_json)
         || program.enums.iter().any(|e| !e.generics.is_empty())
@@ -5336,7 +6325,7 @@ fn needs_monomorph(program: &Program) -> bool {
                     || callee.contains("::")
                     || matches!(
                         callee.as_str(),
-                        "type_name" | "field_count" | "ptr_read" | "ptr_write" | "drop_in_place"
+                        "type_name" | "field_count" | "ptr_read" | "ptr_write" | "drop_in_place" | "needs_drop"
                             | "slice_from_raw" | "hash_key" | "eq_key"
                             | "Some" | "None" | "Ok" | "Err" | "Ready" | "Pending" | "block_on"
                     )
@@ -5383,6 +6372,51 @@ fn needs_monomorph(program: &Program) -> bool {
         })
 }
 
+fn type_align_bytes(
+    ty: &TypeExpr,
+    structs: &HashMap<String, StructDecl>,
+    tagged_enums: &HashMap<String, EnumDecl>,
+    depth: usize,
+) -> usize {
+    if depth > 16 { return 8; }
+    match ty {
+        TypeExpr::I8 | TypeExpr::U8 | TypeExpr::Bool | TypeExpr::BitInt { .. } | TypeExpr::Void | TypeExpr::ConstInt(_) => 1,
+        TypeExpr::I16 | TypeExpr::U16 => 2,
+        TypeExpr::I32 | TypeExpr::U32 | TypeExpr::F32 => 4,
+        TypeExpr::I64
+        | TypeExpr::U64
+        | TypeExpr::Isize
+        | TypeExpr::Usize
+        | TypeExpr::F64
+        | TypeExpr::Ptr(_)
+        | TypeExpr::Slice { .. }
+        | TypeExpr::StrSlice
+        | TypeExpr::Generic { .. }
+        | TypeExpr::FnPtr { .. } => 8,
+        TypeExpr::I128 | TypeExpr::U128 => 16,
+        TypeExpr::Array { elem, .. } | TypeExpr::Matrix { elem, .. } => {
+            type_align_bytes(elem, structs, tagged_enums, depth + 1)
+        }
+        TypeExpr::Named(n) => {
+            if let Some(s) = structs.get(n) {
+                if s.is_packed {
+                    1
+                } else {
+                    s.fields
+                        .iter()
+                        .map(|f| type_align_bytes(&f.ty, structs, tagged_enums, depth + 1))
+                        .max()
+                        .unwrap_or(1)
+                }
+            } else if tagged_enums.contains_key(n) {
+                8
+            } else {
+                8
+            }
+        }
+    }
+}
+
 fn type_size_bytes(
     ty: &TypeExpr,
     structs: &HashMap<String, StructDecl>,
@@ -5404,7 +6438,38 @@ fn type_size_bytes(
         }
         TypeExpr::Named(n) => {
             if let Some(s) = structs.get(n) {
-                s.fields.iter().map(|f| type_size_bytes(&f.ty, structs, tagged_enums, depth + 1)).sum::<usize>().max(8)
+                if s.is_packed {
+                    if s.fields.iter().any(|f| matches!(f.ty, TypeExpr::BitInt { .. })) {
+                        let raw_fields: Vec<StructField> = s
+                            .fields
+                            .iter()
+                            .filter_map(|f| {
+                                let ft = type_expr_to_layout_field(&f.ty)?;
+                                Some(StructField { name: f.name.clone(), ty: ft })
+                            })
+                            .collect();
+                        compute_struct_layout(&s.name, StructRepr::Packed, &raw_fields).total_bytes.max(1)
+                    } else {
+                        s.fields
+                            .iter()
+                            .map(|f| type_size_bytes(&f.ty, structs, tagged_enums, depth + 1))
+                            .sum::<usize>()
+                            .max(1)
+                    }
+                } else {
+                    let mut offset = 0usize;
+                    let mut max_align = 1usize;
+                    for f in &s.fields {
+                        let fa = type_align_bytes(&f.ty, structs, tagged_enums, depth + 1).max(1);
+                        let fs = type_size_bytes(&f.ty, structs, tagged_enums, depth + 1);
+                        offset = (offset + fa - 1) / fa * fa;
+                        offset += fs;
+                        if fa > max_align {
+                            max_align = fa;
+                        }
+                    }
+                    ((offset + max_align - 1) / max_align * max_align).max(1)
+                }
             } else if let Some(e) = tagged_enums.get(n) {
                 8 + enum_max_payload_bytes(e, structs, tagged_enums)
             } else {

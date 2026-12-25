@@ -123,7 +123,7 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn tokenize(mut self) -> (Vec<Token>, Vec<Diagnostic>) {
-        let mut tokens = Vec::new();
+        let mut tokens = Vec::with_capacity(self.bytes.len() / 4);
         while let Some(ch) = self.peek() {
             let (start, line, col) = (self.pos, self.line, self.col);
             match ch {
@@ -655,7 +655,12 @@ impl Parser {
             match self.current().kind.clone() {
                 TokKind::Module => {
                     self.bump();
-                    while let TokKind::Ident(seg) = self.current().kind.clone() {
+                    loop {
+                        let seg = match self.current().kind.clone() {
+                            TokKind::Ident(s) => s,
+                            TokKind::Arena => "arena".to_string(),
+                            _ => break,
+                        };
                         prog.module_path.push(seg);
                         self.bump();
                         if self.current().kind == TokKind::ColonColon { self.bump(); } else { break; }
@@ -672,7 +677,12 @@ impl Parser {
                 TokKind::Use => {
                     self.bump();
                     let mut path = String::new();
-                    while let TokKind::Ident(seg) = self.current().kind.clone() {
+                    loop {
+                        let seg = match self.current().kind.clone() {
+                            TokKind::Ident(s) => s,
+                            TokKind::Arena => "arena".to_string(),
+                            _ => break,
+                        };
                         if !path.is_empty() { path.push_str("::"); }
                         path.push_str(&seg);
                         self.bump();
@@ -2472,8 +2482,18 @@ pub fn parse_source(src: &str) -> (Program, Vec<Diagnostic>) {
     Parser::new(tokens, lex_diags).parse_program()
 }
 
+pub struct ParseTimings {
+    pub lex_ms: f64,
+    pub parse_ms: f64,
+}
+
 pub fn parse_file(path: &Path) -> Result<(Program, Vec<Diagnostic>), String> {
     crate::modules::load_program_graph(path)
+}
+
+pub fn parse_file_timed(path: &Path) -> Result<(Program, Vec<Diagnostic>, ParseTimings), String> {
+    let (prog, diags, lex_ms, parse_ms) = crate::modules::load_program_graph_timed(path)?;
+    Ok((prog, diags, ParseTimings { lex_ms, parse_ms }))
 }
 
 pub fn resolve_std_module(mod_path: &str) -> Option<PathBuf> {
@@ -2538,11 +2558,11 @@ fn parse_file_inner(
         parse_file_inner(&inc_path, visited, merged, all_diags)?;
     }
 
-    // Auto-resolve real pure-FEF9 stdlib modules (utf8, sort, regex, json) when imported
+    // Auto-resolve real pure-FEF9 stdlib modules (utf8, sort, regex, json, arena) when imported
     for imp in &prog.imports {
         if let Some(rest) = imp.strip_prefix("std::") {
             let mod_name = rest.split("::").next().unwrap_or("");
-            if matches!(mod_name, "core" | "utf8" | "sort" | "regex" | "json") {
+            if matches!(mod_name, "core" | "utf8" | "sort" | "regex" | "json" | "arena") {
                 if let Some(std_path) = resolve_std_module(mod_name) {
                     parse_file_inner(&std_path, visited, merged, all_diags)?;
                 }

@@ -274,6 +274,7 @@ fn load_std_source(mod_name: &str) -> Option<Program> {
     Some(prog)
 }
 
+#[allow(dead_code)]
 fn program_mentions_type_or_json(program: &Program, names: &[&str]) -> bool {
     fn ty_hits(t: &TypeExpr, names: &[&str]) -> bool {
         match t {
@@ -890,6 +891,11 @@ impl AstMono {
                 self.concrete_fn_sigs.insert(name.clone(), (vec![("p".into(), TypeExpr::Ptr(Box::new(TypeExpr::U8)))], TypeExpr::Void));
                 Some((name, TypeExpr::Void))
             }
+            "needs_drop" => {
+                let name = format!("needs_drop__{}", m0);
+                self.concrete_fn_sigs.insert(name.clone(), (Vec::new(), TypeExpr::Bool));
+                Some((name, TypeExpr::Bool))
+            }
             "slice_from_raw" => {
                 let name = format!("slice_from_raw__{}", m0);
                 let sl = TypeExpr::Slice { elem: Box::new(t0.clone()), is_mut: false };
@@ -1319,7 +1325,7 @@ impl AstMono {
                     }
                 }
                 // Low-level generic builtins (`ptr_read::<T>`, `ptr_write::<T>`, `hash_key::<K>`, `eq_key::<K>`, etc.)
-                if matches!(callee.as_str(), "ptr_read" | "ptr_write" | "drop_in_place" | "slice_from_raw" | "hash_key" | "eq_key" | "type_name" | "field_count") {
+                if matches!(callee.as_str(), "ptr_read" | "ptr_write" | "drop_in_place" | "needs_drop" | "slice_from_raw" | "hash_key" | "eq_key" | "type_name" | "field_count") {
                     let r_targs: Vec<TypeExpr> = type_args.iter().map(|t| self.sub_type(t, tmap, cmap, depth)).collect();
                     if let Some((mname, _)) = self.instantiate_generic_builtin(callee, &r_targs, depth) {
                         let nargs = args.iter().map(|(lbl, a)| (lbl.clone(), self.rewrite_expr(a, tmap, cmap, locals, None, depth))).collect();
@@ -1502,11 +1508,271 @@ fn unify_type(formal: &TypeExpr, actual: &TypeExpr, params: &[GenericParam], out
     }
 }
 
+#[derive(Default)]
+struct StdNeeds {
+    needs_core: bool,
+    needs_sync: bool,
+    needs_thread: bool,
+    needs_string: bool,
+    needs_coll: bool,
+    needs_arena: bool,
+    has_generics: bool,
+    has_async: bool,
+    has_json: bool,
+    has_closures: bool,
+    has_generic_builtins: bool,
+}
+
+fn scan_program_needs(program: &Program) -> StdNeeds {
+    let mut n = StdNeeds::default();
+
+    fn record_name(name: &str, n: &mut StdNeeds) {
+        let base = name.split("__").next().unwrap_or(name);
+        match base {
+            "Poll" | "YieldOnce" => n.needs_core = true,
+            "AtomicI64" | "AtomicBool" | "MutexI64" | "Channel" => n.needs_sync = true,
+            "JoinHandle" => n.needs_thread = true,
+            "String" => n.needs_string = true,
+            "Box" | "Vec" | "HashMap" => n.needs_coll = true,
+            "Arena" | "ArenaRef" | "ByteArena" | "ArenaBytes" => n.needs_arena = true,
+            _ => {}
+        }
+        if matches!(
+            name,
+            "ptr_read" | "ptr_write" | "drop_in_place" | "needs_drop"
+                | "slice_from_raw" | "hash_key" | "eq_key" | "type_name" | "field_count"
+                | "block_on"
+        ) {
+            n.has_generic_builtins = true;
+        }
+    }
+
+    fn scan_ty(t: &TypeExpr, n: &mut StdNeeds) {
+        match t {
+            TypeExpr::Named(name) => record_name(name, n),
+            TypeExpr::Generic { name, args } => {
+                n.has_generics = true;
+                record_name(name, n);
+                for a in args {
+                    scan_ty(a, n);
+                }
+            }
+            TypeExpr::Ptr(i) => scan_ty(i, n),
+            TypeExpr::Slice { elem, .. } | TypeExpr::Array { elem, .. } | TypeExpr::Matrix { elem, .. } => {
+                scan_ty(elem, n);
+            }
+            TypeExpr::FnPtr { params, ret } => {
+                for p in params {
+                    scan_ty(p, n);
+                }
+                scan_ty(ret, n);
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_expr(e: &Expr, n: &mut StdNeeds) {
+        match e {
+            Expr::Call { callee, type_args, args } => {
+                record_name(callee, n);
+                if !type_args.is_empty() {
+                    n.has_generics = true;
+                }
+                for t in type_args {
+                    scan_ty(t, n);
+                }
+                for (_, a) in args {
+                    scan_expr(a, n);
+                }
+            }
+            Expr::StructLit { name, type_args, fields } => {
+                record_name(name, n);
+                if !type_args.is_empty() {
+                    n.has_generics = true;
+                }
+                for t in type_args {
+                    scan_ty(t, n);
+                }
+                for (_, v) in fields {
+                    scan_expr(v, n);
+                }
+            }
+            Expr::EnumLit { type_args, tuple_args, struct_fields, .. } => {
+                if !type_args.is_empty() {
+                    n.has_generics = true;
+                }
+                for t in type_args {
+                    scan_ty(t, n);
+                }
+                for a in tuple_args {
+                    scan_expr(a, n);
+                }
+                for (_, v) in struct_fields {
+                    scan_expr(v, n);
+                }
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                scan_expr(receiver, n);
+                for (_, a) in args {
+                    scan_expr(a, n);
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                scan_expr(lhs, n);
+                scan_expr(rhs, n);
+            }
+            Expr::Unary { operand, .. } => scan_expr(operand, n),
+            Expr::Cast { expr, ty } => {
+                scan_expr(expr, n);
+                scan_ty(ty, n);
+            }
+            Expr::Try(inner) => scan_expr(inner, n),
+            Expr::Await(inner) => {
+                n.has_async = true;
+                scan_expr(inner, n);
+            }
+            Expr::Field { base, .. } => scan_expr(base, n),
+            Expr::Index { base, index } => {
+                scan_expr(base, n);
+                scan_expr(index, n);
+            }
+            Expr::Slice { base, start, end } => {
+                scan_expr(base, n);
+                if let Some(s) = start { scan_expr(s, n); }
+                if let Some(en) = end { scan_expr(en, n); }
+            }
+            Expr::MultiIndex { base, row, col } => {
+                scan_expr(base, n);
+                scan_expr(row, n);
+                scan_expr(col, n);
+            }
+            Expr::ArrayLit(is) => {
+                for i in is { scan_expr(i, n); }
+            }
+            Expr::ArrayRepeat { value, .. } => scan_expr(value, n),
+            Expr::SizeOf(t) => scan_ty(t, n),
+            Expr::Match { expr, arms } => {
+                scan_expr(expr, n);
+                for a in arms {
+                    scan_stmts(&a.body, n);
+                }
+            }
+            Expr::Closure { params, ret_type, body } => {
+                n.has_closures = true;
+                for (_, t) in params {
+                    if let Some(x) = t { scan_ty(x, n); }
+                }
+                if let Some(r) = ret_type { scan_ty(r, n); }
+                scan_stmts(body, n);
+            }
+            _ => {}
+        }
+    }
+
+    fn scan_stmts(stmts: &[Stmt], n: &mut StdNeeds) {
+        for s in stmts {
+            match s {
+                Stmt::Let { ty, value, .. } => {
+                    if let Some(t) = ty { scan_ty(t, n); }
+                    scan_expr(value, n);
+                }
+                Stmt::Assign { target, value, .. } => {
+                    scan_expr(target, n);
+                    scan_expr(value, n);
+                }
+                Stmt::Expr(e) | Stmt::Return(Some(e)) => scan_expr(e, n),
+                Stmt::If { cond, then_body, else_body } => {
+                    scan_expr(cond, n);
+                    scan_stmts(then_body, n);
+                    scan_stmts(else_body, n);
+                }
+                Stmt::While { cond, body } => {
+                    scan_expr(cond, n);
+                    scan_stmts(body, n);
+                }
+                Stmt::Loop { body } | Stmt::Unsafe(body) => scan_stmts(body, n),
+                Stmt::Arena { size_bytes, body, .. } => {
+                    scan_expr(size_bytes, n);
+                    scan_stmts(body, n);
+                }
+                Stmt::For { start, end, body, .. } => {
+                    scan_expr(start, n);
+                    scan_expr(end, n);
+                    scan_stmts(body, n);
+                }
+                Stmt::Match { expr, arms } => {
+                    scan_expr(expr, n);
+                    for a in arms {
+                        scan_stmts(&a.body, n);
+                    }
+                }
+                Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            }
+        }
+    }
+
+    for s in &program.structs {
+        if s.is_json { n.has_json = true; }
+        if !s.generics.is_empty() { n.has_generics = true; }
+        for f in &s.fields { scan_ty(&f.ty, &mut n); }
+    }
+    for e in &program.enums {
+        if !e.generics.is_empty() { n.has_generics = true; }
+        for v in &e.variants {
+            match &v.payload {
+                VariantPayload::Tuple(ts) => { for t in ts { scan_ty(t, &mut n); } }
+                VariantPayload::Struct(fs) => { for f in fs { scan_ty(&f.ty, &mut n); } }
+                VariantPayload::Unit => {}
+            }
+        }
+    }
+    for imp in &program.impls {
+        if !imp.generics.is_empty() { n.has_generics = true; }
+        for m in &imp.methods {
+            if m.is_async { n.has_async = true; }
+            if !m.generics.is_empty() { n.has_generics = true; }
+            scan_ty(&m.ret_type, &mut n);
+            for (_, t) in &m.params { scan_ty(t, &mut n); }
+            scan_stmts(&m.stmts, &mut n);
+        }
+    }
+    for f in &program.functions {
+        if f.is_async { n.has_async = true; }
+        if !f.generics.is_empty() { n.has_generics = true; }
+        scan_ty(&f.ret_type, &mut n);
+        for (_, t) in &f.params { scan_ty(t, &mut n); }
+        scan_stmts(&f.stmts, &mut n);
+    }
+    n
+}
+
 pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphError>> {
+    // Single-pass scan for std auto-injection needs and fast-path bypass
+    let needs = scan_program_needs(program);
+    if !needs.needs_core
+        && !needs.needs_sync
+        && !needs.needs_thread
+        && !needs.needs_string
+        && !needs.needs_coll
+        && !needs.needs_arena
+        && !needs.has_generics
+        && !needs.has_async
+        && !needs.has_json
+        && !needs.has_closures
+        && !needs.has_generic_builtins
+        && program.impls.is_empty()
+        && program.enums.is_empty()
+        && program.traits.is_empty()
+    {
+        return Ok(program.clone());
+    }
+
     let mut aug = program.clone();
 
     // Lower stackless `async fn` / `.await` / `block_on` before monomorphizing Poll<T>.
-    lower_async_program(&mut aug);
+    if needs.has_async || needs.has_generic_builtins {
+        lower_async_program(&mut aug);
+    }
 
     let impl_already_flattened = |aug: &Program, imp: &ImplDecl| -> bool {
         imp.generics.is_empty()
@@ -1515,7 +1781,7 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     };
 
     // Auto-inject pure-FEF9 core `Poll<T>` and `YieldOnce` (zero heap, bare-metal safe)
-    if program_mentions_type_or_json(&aug, &["Poll", "YieldOnce"]) {
+    if needs.needs_core || needs.has_async {
         if let Some(cp) = load_std_source("core") {
             for e in cp.enums {
                 let already_mono = aug.enums.iter().any(|ee| ee.name.starts_with(&format!("{}__", e.name)));
@@ -1540,7 +1806,7 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     }
 
     // Auto-inject pure-FEF9 std::sync when concurrency primitives are used
-    if program_mentions_type_or_json(&aug, &["AtomicI64", "AtomicBool", "MutexI64", "Channel"]) {
+    if needs.needs_sync {
         if let Some(sp) = load_std_source("sync") {
             for s in sp.structs {
                 if !aug.structs.iter().any(|es| es.name == s.name) {
@@ -1560,7 +1826,7 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     }
 
     // Auto-inject pure-FEF9 std::thread when JoinHandle or thread:: is used
-    if program_mentions_type_or_json(&aug, &["JoinHandle"]) {
+    if needs.needs_thread {
         if let Some(tp) = load_std_source("thread") {
             for s in tp.structs {
                 if !aug.structs.iter().any(|es| es.name == s.name) {
@@ -1586,8 +1852,8 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     }
 
     // Auto-inject pure-FEF9 std::string when `String` or `@json` is used
-    let has_json = aug.structs.iter().any(|s| s.is_json);
-    let needs_string = has_json || program_mentions_type_or_json(&aug, &["String"]);
+    let has_json = needs.has_json;
+    let needs_string = has_json || needs.needs_string;
     if needs_string && !aug.structs.iter().any(|s| s.name == "String") {
         if let Some(sp) = load_std_source("string") {
             for f in &sp.functions { aug.fn_module.insert(f.name.clone(), "std::string".into()); }
@@ -1602,8 +1868,8 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
         }
     }
 
-    // Auto-inject pure-FEF9 std::collections when `Box`, `Vec`, or `HashMap` is used
-    let needs_coll = program_mentions_type_or_json(&aug, &["Box", "Vec", "HashMap"]);
+    // Auto-inject pure-FEF9 std::collections when `Box`, `Vec`, `HashMap`, or `@json` is used
+    let needs_coll = has_json || needs.needs_coll;
     if needs_coll {
         if let Some(cp) = load_std_source("collections") {
             for s in cp.structs {
@@ -1623,9 +1889,41 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
         }
     }
 
+    // Auto-inject pure-FEF9 std::arena when `Arena`, `ArenaRef`, `ByteArena`, or `ArenaBytes` is used
+    let needs_arena = needs.needs_arena;
+    if needs_arena {
+        if let Some(ap) = load_std_source("arena") {
+            for s in ap.structs {
+                if !aug.structs.iter().any(|es| es.name == s.name) {
+                    aug.structs.push(s);
+                }
+            }
+            for imp in ap.impls {
+                if impl_already_flattened(&aug, &imp) {
+                    continue;
+                }
+                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                    for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::arena".into()); }
+                    aug.impls.push(imp);
+                }
+            }
+            for f in ap.functions {
+                if !aug.functions.iter().any(|ef| ef.name == f.name) {
+                    aug.fn_module.insert(f.name.clone(), "std::arena".into());
+                    aug.functions.push(f);
+                }
+            }
+        }
+    }
+
     // Wire reflection.rs `@json` derive methods for every `@json` struct!
     if has_json {
-        let (helpers, _) = parse_source(json_derive_helpers_source());
+        let (helpers, h_diags) = parse_source(json_derive_helpers_source());
+        debug_assert!(
+            h_diags.iter().all(|d| d.severity != "error"),
+            "json_derive_helpers_source parse errors: {:?}",
+            h_diags
+        );
         for hf in helpers.functions {
             if !aug.functions.iter().any(|f| f.name == hf.name) {
                 aug.fn_module.insert(hf.name.clone(), "std::json_derive".into());

@@ -152,7 +152,7 @@ impl Ty {
         if self.compatible(other) {
             return true;
         }
-        // Allow integer width assignment only for compatible integer kinds when needed? No  -  strict!
+        // Allow integer width assignment only for compatible integer kinds when needed? No, strict!
         // Generic Result/Option compatibility
         if matches!(self, Ty::Generic(_)) || matches!(other, Ty::Generic(_)) {
             return true;
@@ -241,9 +241,11 @@ impl TypeChecker {
             ("cstr_len", 1, Ty::I64),
             ("str_slice_from_raw", 2, Ty::StrSlice),
             ("free_bytes", 1, Ty::Unit),
+            ("arena_trap", 1, Ty::Unit),
             ("matmul_f64", 4, Ty::Unit),
             ("matmul_f64_colmajor", 4, Ty::Unit),
             ("matmul_f32", 4, Ty::Unit),
+            ("cpu_dispatch_tier", 0, Ty::I32),
             ("sqrt", 1, Ty::F64),
             ("rsqrt", 1, Ty::F64),
             ("fabs", 1, Ty::F64),
@@ -747,10 +749,11 @@ impl TypeChecker {
                         self.err(fn_name, "E0316", format!("Function `{}` is private to module `{}`", callee, def_mod));
                     }
                 }
-                // Accept monomorphized generic builtins (`ptr_read__*`, `ptr_write__*`, `drop_in_place__*`, `hash_key__*`, `eq_key__*`, `slice_from_raw__*`, `type_name__*`, `field_count__*`)
+                // Accept monomorphized generic builtins (`ptr_read__*`, `ptr_write__*`, `drop_in_place__*`, `needs_drop__*`, `hash_key__*`, `eq_key__*`, `slice_from_raw__*`, `type_name__*`, `field_count__*`)
                 if callee.starts_with("ptr_read__")
                     || callee.starts_with("ptr_write__")
                     || callee.starts_with("drop_in_place__")
+                    || callee.starts_with("needs_drop__")
                     || callee.starts_with("slice_from_raw__")
                     || callee.starts_with("hash_key__")
                     || callee.starts_with("eq_key__")
@@ -759,6 +762,8 @@ impl TypeChecker {
                 {
                     return if callee.starts_with("ptr_write__") || callee.starts_with("drop_in_place__") {
                         Ty::Unit
+                    } else if callee.starts_with("needs_drop__") {
+                        Ty::Bool
                     } else if callee.starts_with("hash_key__") {
                         Ty::U64
                     } else if callee.starts_with("eq_key__") {
@@ -813,6 +818,19 @@ impl TypeChecker {
                     _ => None,
                 };
                 if let Some(sn) = struct_name {
+                    if sn.starts_with("Arena__") && matches!(method.as_str(), "get" | "get_checked") {
+                        let elem_name = sn.strip_prefix("Arena__").unwrap_or("");
+                        if self.is_droppable_name(elem_name, 0) {
+                            self.err(
+                                fn_name,
+                                "E0407",
+                                format!(
+                                    "Cannot copy droppable type `{}` out of `Arena<{}>` via `{}`; use `as_slice()` instead",
+                                    elem_name, elem_name, method
+                                ),
+                            );
+                        }
+                    }
                     if method == "send" && sn.starts_with("Channel__") {
                         let elem_name = sn.strip_prefix("Channel__").unwrap_or("");
                         if !self.is_send_mangled(elem_name) {
@@ -1204,6 +1222,22 @@ impl TypeChecker {
             function: fn_name.into(),
             message,
         });
+    }
+
+    fn is_droppable_name(&self, name: &str, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        if self.fns.contains_key(&format!("{}__drop", name)) {
+            return true;
+        }
+        if let Some(fields) = self.structs.get(name) {
+            return fields.values().any(|ft| match ft {
+                Ty::Named(fn_name) => self.is_droppable_name(fn_name, depth + 1),
+                _ => false,
+            });
+        }
+        false
     }
 
     fn is_send_mangled(&self, mangled: &str) -> bool {
