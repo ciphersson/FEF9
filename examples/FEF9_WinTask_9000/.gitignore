@@ -1,0 +1,4 @@
+*.exe
+*.ll
+*.o
+reports/
