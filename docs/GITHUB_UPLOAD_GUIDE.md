@@ -23,14 +23,20 @@ git remote add origin https://github.com/<your-username>/FEF9.git
 git push -u origin main
 ```
 
-## 3. Tag the `v1.0.0` Release
+## 3. Publish a Release Automatically (`v*` Tags)
+
+Pushing any SemVer `v*` tag (for example `v1.1.0`) automatically triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml) to:
+- Validate the SemVer tag format.
+- Extract the matching `## [<version>]` section from `CHANGELOG.md` as the release notes.
+- Create or update the GitHub Release on the **Releases** page (marking prerelease tags containing `-` as prereleases, otherwise **Latest**).
+- Build and attach `fef9c` release archives plus `.sha256` checksum files for Windows (`x86_64-pc-windows-msvc`), Linux (`x86_64-unknown-linux-gnu`), and macOS (`aarch64-apple-darwin`).
 
 ```powershell
-git tag -a v1.0.0 -m "FEF9 v1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "FEF9 v1.1.0"
+git push origin v1.1.0
 ```
 
-Then on GitHub -> **Releases** -> **Draft a new release** -> select tag `v1.0.0`, paste the `1.0.0` section from `CHANGELOG.md`, and publish!
+You can also publish or refresh any existing tag manually from GitHub -> **Actions** -> **FEF9 Release** -> **Run workflow** and entering the tag name (e.g. `v1.1.0`).
 
 ## 4. Recommended GitHub Repository Settings
 - **About / Description:** `Fast, safe, effect-checked, self-hosted systems programming language for humans, bare metal, and AI agents.`
