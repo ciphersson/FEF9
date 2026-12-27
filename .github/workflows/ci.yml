@@ -36,6 +36,13 @@ jobs:
           brew install llvm || true
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
+      - name: Verify top-level std/ layout
+        shell: bash
+        run: |
+          test -f ../std/arena.fef9
+          test -f ../std/json_derive.fef9
+          test ! -d std
+
       - name: Run fuzz smoke test (5,000 inputs)
         run: cargo test --test fuzz_smoke
 
@@ -53,6 +60,20 @@ jobs:
         if: runner.os != 'Windows'
         run: ./target/release/fef9c test --check-ub
 
+      - name: Verify LLM spec token budget and snippets (Windows)
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: |
+          python -m pip install --quiet tiktoken
+          python scripts/verify_llm_spec.py
+
+      - name: Verify LLM spec token budget and snippets (Unix)
+        if: runner.os != 'Windows'
+        working-directory: .
+        run: |
+          python3 -m pip install --quiet tiktoken
+          python3 scripts/verify_llm_spec.py
+
       - name: Verify bare-metal AArch64 IR emission (Unix)
         if: runner.os != 'Windows'
         run: ./target/release/fef9c emit-ir ../kernel/hello_rpi4.fef9 --mode=bare --target=aarch64-unknown-none -o ../kernel/hello_rpi4.ci.ll
@@ -60,3 +81,49 @@ jobs:
       - name: Verify bare-metal AArch64 build (Windows)
         if: runner.os == 'Windows'
         run: .\target\release\fef9c.exe build ..\kernel\hello_rpi4.fef9 --mode=bare --release --linker-script=..\kernel\rpi4_linker.ld --raw-bin=..\kernel\kernel8.img -o ..\kernel\hello_rpi4.elf
+
+  stage2-bootstrap-and-pure-tools:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Stage-0 compiler
+        working-directory: fef9c
+        run: cargo build --release
+
+      - name: Triple-stage self-hosted bootstrap fixed point (Stage-1 -> Stage-2 -> Stage-3)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s0 = 'fef9c\target\release\fef9c.exe'
+          New-Item -ItemType Directory -Force -Path build_ci | Out-Null
+          & $s0 build compiler\main.fef9 --release -o build_ci\fef9c_stage1.exe
+          build_ci\fef9c_stage1.exe emit-ir compiler\main.fef9 -o build_ci\stage2.ll
+          build_ci\fef9c_stage1.exe build compiler\main.fef9 --release -o build_ci\fef9c_stage2.exe
+          build_ci\fef9c_stage2.exe emit-ir compiler\main.fef9 -o build_ci\stage3.ll
+          $h2 = (Get-FileHash build_ci\stage2.ll -Algorithm SHA256).Hash
+          $h3 = (Get-FileHash build_ci\stage3.ll -Algorithm SHA256).Hash
+          Write-Host "stage2.ll SHA256=$h2"
+          Write-Host "stage3.ll SHA256=$h3"
+          if ($h2 -ne $h3) { throw "Bootstrap fixed-point mismatch: $h2 != $h3" }
+
+      - name: Build pure-FEF9 tools and run conformance + native tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s0 = 'fef9c\target\release\fef9c.exe'
+          foreach ($tool in @('fef9_conformance', 'fef9_fmt_lint', 'fef9_pkg', 'fef9_lsp')) {
+            & $s0 check "tools\$tool.fef9"
+            & $s0 lint "tools\$tool.fef9" --strict
+            & $s0 build "tools\$tool.fef9" --release -o "build_ci\$tool.exe"
+          }
+          build_ci\fef9_conformance.exe --stage0 $s0 --stage2 build_ci\fef9c_stage2.exe --root tests\conformance --format=json
+          foreach ($suite in @('test_core_language', 'test_collections_arena_drop', 'test_security_json_crypto_cpu')) {
+            & $s0 check "tests\native\$suite.fef9"
+            & $s0 lint "tests\native\$suite.fef9" --strict
+            & $s0 test "tests\native\$suite.fef9" --check-ub
+          }

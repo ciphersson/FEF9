@@ -1,7 +1,7 @@
 // SPEC: 1.2
 // EXPECT: FAIL E0102
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0102
 
 /* unterminated /* nested */

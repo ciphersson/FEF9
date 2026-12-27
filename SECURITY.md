@@ -4,9 +4,10 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.1.x` | Yes |
-| `1.0.x` | No (upgrade to `1.1.0`) |
-| `< 1.0.0` | No (upgrade to `1.1.0`) |
+| `1.2.x` | Yes |
+| `1.1.x` | No (upgrade to `1.2.0`) |
+| `1.0.x` | No (upgrade to `1.2.0`) |
+| `< 1.0.0` | No (upgrade to `1.2.0`) |
 
 ## Reporting a Vulnerability
 If you discover a soundness hole in the borrow checker, effect sandbox, FFI auditor, `--check-ub` verifier, package lockfile verification, or `std::crypto`, **please do not open a public issue with exploit details**.

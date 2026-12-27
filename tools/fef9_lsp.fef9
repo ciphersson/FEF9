@@ -1,0 +1,522 @@
+module tools::fef9_lsp
+
+use std::io
+
+// ============================================================================
+// Pure-FEF9 JSON-RPC 2.0 Language Server (Work Package 4.4 - 1C)
+// Framed Content-Length protocol over stdin/stdout.
+// Supports: initialize, initialized, didOpen, didChange, hover, completion,
+//           definition, shutdown, exit.
+// Zero extern "C", zero unsafe.
+// ============================================================================
+
+pub fn is_ident_char(b: u8) -> bool
+    effects [no_alloc]
+{
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+pub fn str_eq(a: &str, b: &str) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len { return false }
+    let mut i: i64 = 0
+    while i < a.len {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_starts_with(s: &str, p: &str) -> bool
+    effects [no_alloc]
+{
+    if p.len > s.len { return false }
+    let mut i: i64 = 0
+    while i < p.len {
+        if s[i] != p[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_contains(hay: &str, needle: &str) -> bool
+    effects [no_alloc]
+{
+    if needle.len == 0 { return true }
+    if needle.len > hay.len { return false }
+    let limit = hay.len - needle.len + 1
+    let mut i: i64 = 0
+    while i < limit {
+        let mut ok = true
+        let mut j: i64 = 0
+        while j < needle.len {
+            if hay[i + j] != needle[j] { ok = false; break }
+            j += 1
+        }
+        if ok { return true }
+        i += 1
+    }
+    return false
+}
+
+pub fn find_substr(hay: &str, needle: &str, start: i64) -> i64
+    effects [no_alloc]
+{
+    if needle.len == 0 { return start }
+    if needle.len > hay.len { return -1 }
+    let limit = hay.len - needle.len + 1
+    let mut i = start
+    while i < limit {
+        let mut ok = true
+        let mut j: i64 = 0
+        while j < needle.len {
+            if hay[i + j] != needle[j] { ok = false; break }
+            j += 1
+        }
+        if ok { return i }
+        i += 1
+    }
+    return -1
+}
+
+pub fn trim_slice(s: &str) -> &str
+    effects [no_alloc]
+{
+    let mut lo: i64 = 0
+    let mut hi = s.len
+    while lo < hi && (s[lo] == 32 || s[lo] == 9 || s[lo] == 13 || s[lo] == 10) { lo += 1 }
+    while hi > lo && (s[hi - 1] == 32 || s[hi - 1] == 9 || s[hi - 1] == 13 || s[hi - 1] == 10) { hi -= 1 }
+    return s[lo..hi]
+}
+
+pub fn push_json_escaped(out: &mut String, s: &str)
+    effects [alloc]
+{
+    out.push_byte(34)
+    let mut i: i64 = 0
+    while i < s.len {
+        let b = s[i]
+        if b == 34 { out.push_str("\\\"") }
+        else if b == 92 { out.push_str("\\\\") }
+        else if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else if b == 9 { out.push_str("\\t") }
+        else if b < 32 { out.push_byte(32) }
+        else { out.push_byte(b) }
+        i += 1
+    }
+    out.push_byte(34)
+}
+
+pub fn json_unescape_into(raw: &str, out: &mut String)
+    effects [alloc]
+{
+    out.clear()
+    let mut i: i64 = 0
+    while i < raw.len {
+        let b = raw[i]
+        if b == 92 && i + 1 < raw.len {
+            let n = raw[i + 1]
+            if n == 110 { out.push_byte(10) }
+            else if n == 114 { out.push_byte(13) }
+            else if n == 116 { out.push_byte(9) }
+            else if n == 34 { out.push_byte(34) }
+            else if n == 92 { out.push_byte(92) }
+            else { out.push_byte(n) }
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+}
+
+pub fn json_extract_str(body: &str, key: &str, out: &mut String) -> bool
+    effects [alloc]
+{
+    let mut pat = String::with_capacity(key.len + 4)
+    pat.push_byte(34)
+    pat.push_str(key)
+    pat.push_str("\":")
+    let idx = find_substr(body, pat.as_str(), 0)
+    if idx < 0 { return false }
+    let mut p = idx + pat.len()
+    while p < body.len && (body[p] == 32 || body[p] == 9) { p += 1 }
+    if p >= body.len || body[p] != 34 { return false }
+    p += 1
+    let start = p
+    while p < body.len {
+        if body[p] == 92 && p + 1 < body.len {
+            p += 2
+        } else if body[p] == 34 {
+            json_unescape_into(body[start..p], out)
+            return true
+        } else {
+            p += 1
+        }
+    }
+    return false
+}
+
+pub fn json_extract_i64(body: &str, key: &str, start_from: i64) -> i64
+    effects [alloc]
+{
+    let mut pat = String::with_capacity(key.len + 4)
+    pat.push_byte(34)
+    pat.push_str(key)
+    pat.push_str("\":")
+    let idx = find_substr(body, pat.as_str(), start_from)
+    if idx < 0 { return -1 }
+    let mut p = idx + pat.len()
+    while p < body.len && (body[p] == 32 || body[p] == 9) { p += 1 }
+    let mut val: i64 = 0
+    let mut any = false
+    while p < body.len && body[p] >= 48 && body[p] <= 57 {
+        val = val * 10 + ((body[p] - 48) as i64)
+        p += 1
+        any = true
+    }
+    if !any { return -1 }
+    return val
+}
+
+pub fn send_rpc(payload: &str)
+    effects [alloc, io]
+{
+    let mut frame = String::with_capacity(payload.len + 48)
+    frame.push_str("Content-Length: ")
+    frame.push_i64(payload.len)
+    frame.push_str("\r\n\r\n")
+    frame.push_str(payload)
+    let _ = write_stdout(frame.as_str())
+}
+
+pub fn parse_content_length(hdr: &str) -> i64
+    effects [no_alloc]
+{
+    let key: &str = "Content-Length:"
+    let idx = find_substr(hdr, key, 0)
+    if idx < 0 { return -1 }
+    let mut p = idx + key.len
+    while p < hdr.len && (hdr[p] == 32 || hdr[p] == 9) { p += 1 }
+    let mut n: i64 = 0
+    let mut any = false
+    while p < hdr.len && hdr[p] >= 48 && hdr[p] <= 57 {
+        n = n * 10 + ((hdr[p] - 48) as i64)
+        p += 1
+        any = true
+    }
+    if !any { return -1 }
+    return n
+}
+
+pub fn has_upper(s: &str) -> bool
+    effects [no_alloc]
+{
+    let mut i: i64 = 0
+    while i < s.len {
+        if s[i] >= 65 && s[i] <= 90 { return true }
+        i += 1
+    }
+    return false
+}
+
+pub fn extract_decl_name(line: &str, kw: &str) -> &str
+    effects [no_alloc]
+{
+    let idx = find_substr(line, kw, 0)
+    if idx < 0 { return "" }
+    let start = idx + kw.len
+    let mut end = start
+    while end < line.len && is_ident_char(line[end]) { end += 1 }
+    return line[start..end]
+}
+
+pub fn publish_diagnostics(uri: &str, doc: &str)
+    effects [alloc, io]
+{
+    let mut diags = String::from("[")
+    let mut dcnt: i64 = 0
+    let mut pos: i64 = 0
+    let mut line_no: i64 = 0
+    while pos < doc.len {
+        let mut eol = pos
+        while eol < doc.len && doc[eol] != 10 { eol += 1 }
+        let line = trim_slice(doc[pos..eol])
+        if str_contains(line, "<'a>") || str_contains(line, "&'a ") {
+            if dcnt > 0 { diags.push_byte(44) }
+            diags.push_str("{\"range\":{\"start\":{\"line\":")
+            diags.push_i64(line_no)
+            diags.push_str(",\"character\":0},\"end\":{\"line\":")
+            diags.push_i64(line_no)
+            diags.push_str(",\"character\":10}},\"severity\":1,\"code\":\"E0401\",\"source\":\"fef9-lsp-pure\",\"message\":\"Manual lifetime annotations are forbidden in FEF9\"}")
+            dcnt += 1
+        }
+        if str_starts_with(line, "pub fn ") || str_starts_with(line, "fn ") || str_starts_with(line, "pub pure fn ") || str_starts_with(line, "pure fn ") {
+            let fname = extract_decl_name(line, "fn ")
+            if fname.len > 0 && has_upper(fname) {
+                if dcnt > 0 { diags.push_byte(44) }
+                diags.push_str("{\"range\":{\"start\":{\"line\":")
+                diags.push_i64(line_no)
+                diags.push_str(",\"character\":0},\"end\":{\"line\":")
+                diags.push_i64(line_no)
+                diags.push_str(",\"character\":10}},\"severity\":2,\"code\":\"L0101\",\"source\":\"fef9-lsp-pure\",\"message\":\"Function name should use snake_case\"}")
+                dcnt += 1
+            }
+            if str_starts_with(line, "pub ") && !str_contains(line, "effects [") {
+                let mut next_has_eff = false
+                if eol + 1 < doc.len {
+                    let mut eol2 = eol + 1
+                    while eol2 < doc.len && doc[eol2] != 10 { eol2 += 1 }
+                    if str_contains(doc[eol + 1..eol2], "effects [") { next_has_eff = true }
+                }
+                if !next_has_eff {
+                    if dcnt > 0 { diags.push_byte(44) }
+                    diags.push_str("{\"range\":{\"start\":{\"line\":")
+                    diags.push_i64(line_no)
+                    diags.push_str(",\"character\":0},\"end\":{\"line\":")
+                    diags.push_i64(line_no)
+                    diags.push_str(",\"character\":10}},\"severity\":2,\"code\":\"L0102\",\"source\":\"fef9-lsp-pure\",\"message\":\"Public function is missing explicit effects [...]\"}")
+                    dcnt += 1
+                }
+            }
+            if str_contains(line, "pure fn ") && (str_contains(line, "[io]") || str_contains(line, "[ffi]") || str_contains(line, "[net]")) {
+                if dcnt > 0 { diags.push_byte(44) }
+                diags.push_str("{\"range\":{\"start\":{\"line\":")
+                diags.push_i64(line_no)
+                diags.push_str(",\"character\":0},\"end\":{\"line\":")
+                diags.push_i64(line_no)
+                diags.push_str(",\"character\":10}},\"severity\":1,\"code\":\"L0103\",\"source\":\"fef9-lsp-pure\",\"message\":\"pure fn cannot declare impure effect\"}")
+                dcnt += 1
+            }
+        }
+        pos = eol + 1
+        line_no += 1
+    }
+    diags.push_byte(93)
+    let mut notif = String::with_capacity(diags.len() + uri.len + 96)
+    notif.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":")
+    push_json_escaped(&mut notif, uri)
+    notif.push_str(",\"diagnostics\":")
+    notif.push_str(diags.as_str())
+    notif.push_str("}}")
+    send_rpc(notif.as_str())
+}
+
+pub fn word_at_pos(doc: &str, target_line: i64, target_col: i64) -> &str
+    effects [no_alloc]
+{
+    let mut pos: i64 = 0
+    let mut line_no: i64 = 0
+    while pos < doc.len {
+        let mut eol = pos
+        while eol < doc.len && doc[eol] != 10 { eol += 1 }
+        if line_no == target_line {
+            let line = doc[pos..eol]
+            let mut col = target_col
+            if col >= line.len { col = line.len - 1 }
+            if col < 0 { return "" }
+            let mut lo = col
+            while lo > 0 && is_ident_char(line[lo - 1]) { lo -= 1 }
+            let mut hi = col
+            while hi < line.len && is_ident_char(line[hi]) { hi += 1 }
+            if hi <= lo { return "" }
+            return line[lo..hi]
+        }
+        pos = eol + 1
+        line_no += 1
+    }
+    return ""
+}
+
+pub fn find_symbol_line(doc: &str, sym: &str) -> i64
+    effects [alloc]
+{
+    let mut pfn = String::with_capacity(sym.len + 6)
+    pfn.push_str("fn ")
+    pfn.push_str(sym)
+    let mut pst = String::with_capacity(sym.len + 10)
+    pst.push_str("struct ")
+    pst.push_str(sym)
+    let mut pen = String::with_capacity(sym.len + 8)
+    pen.push_str("enum ")
+    pen.push_str(sym)
+
+    let mut pos: i64 = 0
+    let mut line_no: i64 = 0
+    while pos < doc.len {
+        let mut eol = pos
+        while eol < doc.len && doc[eol] != 10 { eol += 1 }
+        let line = doc[pos..eol]
+        if str_contains(line, pfn.as_str()) || str_contains(line, pst.as_str()) || str_contains(line, pen.as_str()) {
+            return line_no
+        }
+        pos = eol + 1
+        line_no += 1
+    }
+    return -1
+}
+
+pub fn builtin_hover(sym: &str) -> &str
+    effects [no_alloc]
+{
+    if str_eq(sym, "println_str") { return "fn(s: ptr) effects [io]" }
+    if str_eq(sym, "alloc_bytes") { return "fn(n: i64) -> ptr effects [alloc]" }
+    if str_eq(sym, "free_bytes") { return "fn(p: ptr) effects [alloc]" }
+    if str_eq(sym, "cpu_dispatch_tier") { return "fn() -> i32 effects [no_alloc] (0=sse2, 1=avx, 2=avx2_fma)" }
+    if str_eq(sym, "Arena") { return "std::arena::Arena<T> - safe generational zero-unsafe arena" }
+    if str_eq(sym, "String") { return "std::string::String - owned UTF-8 string with Drop" }
+    if str_eq(sym, "Vec") { return "std::collections::Vec<T> - growable owned vector with Drop" }
+    if str_eq(sym, "HashMap") { return "std::collections::HashMap<K, V> - open-addressed owned map" }
+    return ""
+}
+
+pub fn handle_message(body: &str, doc_uri: &mut String, doc_text: &mut String) -> bool
+    effects [alloc, io]
+{
+    let mut method = String::new()
+    let has_method = json_extract_str(body, "method", &mut method)
+    let id = json_extract_i64(body, "id", 0)
+    if !has_method { return true }
+    let m = method.as_str()
+
+    if str_eq(m, "initialize") {
+        let mut resp = String::with_capacity(256)
+        resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        resp.push_i64(id)
+        resp.push_str(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"fef9-lsp-pure\",\"version\":\"1.2.0\"}}}")
+        send_rpc(resp.as_str())
+        return true
+    }
+    if str_eq(m, "initialized") {
+        return true
+    }
+    if str_eq(m, "shutdown") {
+        let mut resp = String::with_capacity(64)
+        resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        resp.push_i64(id)
+        resp.push_str(",\"result\":null}")
+        send_rpc(resp.as_str())
+        return true
+    }
+    if str_eq(m, "exit") {
+        return false
+    }
+    if str_eq(m, "textDocument/didOpen") || str_eq(m, "textDocument/didChange") {
+        let _u = json_extract_str(body, "uri", doc_uri)
+        let _t = json_extract_str(body, "text", doc_text)
+        publish_diagnostics(doc_uri.as_str(), doc_text.as_str())
+        return true
+    }
+    if str_eq(m, "textDocument/hover") {
+        let line = json_extract_i64(body, "line", 0)
+        let ch = json_extract_i64(body, "character", 0)
+        let sym = word_at_pos(doc_text.as_str(), line, ch)
+        let bh = builtin_hover(sym)
+        let def_ln = find_symbol_line(doc_text.as_str(), sym)
+        let mut resp = String::with_capacity(256)
+        resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        resp.push_i64(id)
+        if bh.len > 0 {
+            resp.push_str(",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":")
+            push_json_escaped(&mut resp, bh)
+            resp.push_str("}}}")
+        } else if def_ln >= 0 {
+            let mut val = String::with_capacity(sym.len + 32)
+            val.push_str("Defined symbol `")
+            val.push_str(sym)
+            val.push_str("` at line ")
+            val.push_i64(def_ln + 1)
+            resp.push_str(",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":")
+            push_json_escaped(&mut resp, val.as_str())
+            resp.push_str("}}}")
+        } else {
+            resp.push_str(",\"result\":null}")
+        }
+        send_rpc(resp.as_str())
+        return true
+    }
+    if str_eq(m, "textDocument/definition") {
+        let line = json_extract_i64(body, "line", 0)
+        let ch = json_extract_i64(body, "character", 0)
+        let sym = word_at_pos(doc_text.as_str(), line, ch)
+        let def_ln = find_symbol_line(doc_text.as_str(), sym)
+        let mut resp = String::with_capacity(256)
+        resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        resp.push_i64(id)
+        if def_ln >= 0 {
+            resp.push_str(",\"result\":{\"uri\":")
+            push_json_escaped(&mut resp, doc_uri.as_str())
+            resp.push_str(",\"range\":{\"start\":{\"line\":")
+            resp.push_i64(def_ln)
+            resp.push_str(",\"character\":0},\"end\":{\"line\":")
+            resp.push_i64(def_ln)
+            resp.push_str(",\"character\":1}}}}")
+        } else {
+            resp.push_str(",\"result\":null}")
+        }
+        send_rpc(resp.as_str())
+        return true
+    }
+    if str_eq(m, "textDocument/completion") {
+        let mut resp = String::with_capacity(512)
+        resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+        resp.push_i64(id)
+        resp.push_str(",\"result\":[{\"label\":\"fn\",\"kind\":14},{\"label\":\"pub\",\"kind\":14},{\"label\":\"pure\",\"kind\":14},{\"label\":\"effects\",\"kind\":14},{\"label\":\"struct\",\"kind\":14},{\"label\":\"enum\",\"kind\":14},{\"label\":\"Arena\",\"kind\":7},{\"label\":\"String\",\"kind\":7},{\"label\":\"Vec\",\"kind\":7},{\"label\":\"HashMap\",\"kind\":7},{\"label\":\"Option\",\"kind\":13},{\"label\":\"Result\",\"kind\":13},{\"label\":\"println_str\",\"kind\":3},{\"label\":\"cpu_dispatch_tier\",\"kind\":3}]}")
+        send_rpc(resp.as_str())
+        return true
+    }
+    return true
+}
+
+pub fn try_pop_frame(cur: &str, body_out: &mut String, rest_out: &mut String) -> i32
+    effects [alloc]
+{
+    let sep = find_substr(cur, "\r\n\r\n", 0)
+    if sep < 0 { return 0 }
+    let clen = parse_content_length(cur[0..sep])
+    if clen < 0 { return -1 }
+    let body_start = sep + 4
+    let total = body_start + clen
+    if cur.len < total { return 0 }
+    *body_out = String::from(cur[body_start..total])
+    *rest_out = String::from(cur[total..cur.len])
+    return 1
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut in_buf = String::with_capacity(8192)
+    let mut chunk: u8[4096] = [0; 4096]
+    let mut doc_uri = String::new()
+    let mut doc_text = String::new()
+    let mut running = true
+
+    while running {
+        let n = io_read_stdin(&mut chunk[0], 4096)
+        if n <= 0 { break }
+        let mut k: i64 = 0
+        while k < n {
+            in_buf.push_byte(chunk[k])
+            k += 1
+        }
+        loop {
+            let mut body_copy = String::new()
+            let mut rest = String::new()
+            let rc = try_pop_frame(in_buf.as_str(), &mut body_copy, &mut rest)
+            if rc < 0 {
+                in_buf.clear()
+                break
+            }
+            if rc == 0 { break }
+            in_buf = rest
+            if !handle_message(body_copy.as_str(), &mut doc_uri, &mut doc_text) {
+                running = false
+                break
+            }
+        }
+    }
+    return 0
+}

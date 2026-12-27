@@ -10,9 +10,7 @@ pub fn sid_list_contains(buf: ptr, len: i64, sid: i64) -> bool
 {
     let mut i: i64 = 0
     while i < len {
-        let mut v: i64 = 0
-        unsafe { v = ptr_read_u64(buf, i) as i64 }
-        if v == sid { return true }
+        if i64_at(buf, i) == sid { return true }
         i += 1
     }
     return false
@@ -40,7 +38,7 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
     let acap = grow_cap_i64(cx.active_cap, cx.active_len, 1)
     cx.active_sids = buf_grow_i64(cx.active_sids, cx.active_len, cx.active_cap, 1)
     cx.active_cap = acap
-    unsafe { ptr_write_u64(cx.active_sids, cx.active_len, path_sid as u64) }
+    i64_put(cx.active_sids, cx.active_len, path_sid)
     cx.active_len += 1
 
     // Collect `include "..."` paths in this file in deterministic source order
@@ -48,20 +46,20 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
     let mut incs: ptr = u64_to_ptr(0)
     let mut incs_len: i64 = 0
     let mut incs_cap: i64 = 0
+    let mut mods: ptr = u64_to_ptr(0)
+    let mut mods_len: i64 = 0
+    let mut mods_cap: i64 = 0
+    let mut mod_names: ptr = u64_to_ptr(0)
 
     let mut pos: i64 = 0
     while pos < flen {
-        let mut b: u8 = 0
-        unsafe { b = ptr_read_u8(fbuf, pos) }
+        let b = u8_at(fbuf, pos)
         // Skip line comments
         if b == 47 && pos + 1 < flen {
-            let mut n: u8 = 0
-            unsafe { n = ptr_read_u8(fbuf, pos + 1) }
+            let n = u8_at(fbuf, pos + 1)
             if n == 47 {
                 while pos < flen {
-                    let mut c: u8 = 0
-                    unsafe { c = ptr_read_u8(fbuf, pos) }
-                    if c == 10 { break }
+                    if u8_at(fbuf, pos) == 10 { break }
                     pos += 1
                 }
                 continue
@@ -69,12 +67,8 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
             if n == 42 {
                 pos += 2
                 while pos + 1 < flen {
-                    let mut c1: u8 = 0
-                    let mut c2: u8 = 0
-                    unsafe {
-                        c1 = ptr_read_u8(fbuf, pos)
-                        c2 = ptr_read_u8(fbuf, pos + 1)
-                    }
+                    let c1 = u8_at(fbuf, pos)
+                    let c2 = u8_at(fbuf, pos + 1)
                     pos += 1
                     if c1 == 42 && c2 == 47 { pos += 1; break }
                 }
@@ -85,8 +79,7 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
         if b == 34 {
             pos += 1
             while pos < flen {
-                let mut c: u8 = 0
-                unsafe { c = ptr_read_u8(fbuf, pos) }
+                let c = u8_at(fbuf, pos)
                 if c == 92 { pos += 2; continue }
                 pos += 1
                 if c == 34 { break }
@@ -96,29 +89,19 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
         // Match `include "..."` at word boundary
         if b == 105 && pos + 8 < flen && slice_eq_cstr(fbuf, pos, 7, "include") {
             let mut prev_ok = true
-            if pos > 0 {
-                let mut pb: u8 = 0
-                unsafe { pb = ptr_read_u8(fbuf, pos - 1) }
-                if lx_is_alnum(pb) { prev_ok = false }
-            }
-            let mut after: u8 = 0
-            unsafe { after = ptr_read_u8(fbuf, pos + 7) }
+            if pos > 0 && lx_is_alnum(u8_at(fbuf, pos - 1)) { prev_ok = false }
+            let after = u8_at(fbuf, pos + 7)
             if prev_ok && (after == 32 || after == 9) {
                 let mut q = pos + 7
                 while q < flen {
-                    let mut qb: u8 = 0
-                    unsafe { qb = ptr_read_u8(fbuf, q) }
+                    let qb = u8_at(fbuf, q)
                     if qb == 32 || qb == 9 { q += 1 } else { break }
                 }
-                let mut q0: u8 = 0
-                if q < flen { unsafe { q0 = ptr_read_u8(fbuf, q) } }
-                if q0 == 34 {
+                if u8_at_checked(fbuf, flen, q) == 34 {
                     let rs = q + 1
                     let mut re = rs
                     while re < flen {
-                        let mut rb: u8 = 0
-                        unsafe { rb = ptr_read_u8(fbuf, re) }
-                        if rb == 34 { break }
+                        if u8_at(fbuf, re) == 34 { break }
                         re += 1
                     }
                     let rel_sid = pool_add_slice(cx, fbuf, rs, re - rs)
@@ -126,9 +109,41 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
                     let icap = grow_cap_i64(incs_cap, incs_len, 1)
                     incs = buf_grow_i64(incs, incs_len, incs_cap, 1)
                     incs_cap = icap
-                    unsafe { ptr_write_u64(incs, incs_len, full_sid as u64) }
+                    i64_put(incs, incs_len, full_sid)
                     incs_len += 1
                     pos = re + 1
+                    continue
+                }
+            }
+        }
+        // Match `mod <ident>` at word boundary (skip `module`)
+        if b == 109 && pos + 4 < flen && slice_eq_cstr(fbuf, pos, 3, "mod") {
+            let mut prev_ok = true
+            if pos > 0 && lx_is_alnum(u8_at(fbuf, pos - 1)) { prev_ok = false }
+            let after = u8_at(fbuf, pos + 3)
+            if prev_ok && (after == 32 || after == 9) {
+                let mut q = pos + 3
+                while q < flen {
+                    let qb = u8_at(fbuf, q)
+                    if qb == 32 || qb == 9 { q += 1 } else { break }
+                }
+                if lx_is_alpha(u8_at_checked(fbuf, flen, q)) {
+                    let rs = q
+                    let mut re = rs
+                    while re < flen {
+                        if lx_is_alnum(u8_at(fbuf, re)) { re += 1 } else { break }
+                    }
+                    let mod_ident = pool_add_slice(cx, fbuf, rs, re - rs)
+                    let rel_file = pool_join3(cx, pool_ptr(cx, mod_ident), ".fef9", "")
+                    let full_sid = pool_join_dir(cx, dir_sid, rel_file)
+                    let mcap = grow_cap_i64(mods_cap, mods_len, 1)
+                    mods = buf_grow_i64(mods, mods_len, mods_cap, 1)
+                    mod_names = buf_grow_i64(mod_names, mods_len, mods_cap, 1)
+                    mods_cap = mcap
+                    i64_put(mods, mods_len, full_sid)
+                    i64_put(mod_names, mods_len, mod_ident)
+                    mods_len += 1
+                    pos = re
                     continue
                 }
             }
@@ -136,16 +151,11 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
         // Track `use std::` for bare-mode E0501
         if b == 117 && pos + 8 < flen && slice_eq_cstr(fbuf, pos, 3, "use") {
             let mut prev_ok = true
-            if pos > 0 {
-                let mut pb: u8 = 0
-                unsafe { pb = ptr_read_u8(fbuf, pos - 1) }
-                if lx_is_alnum(pb) { prev_ok = false }
-            }
+            if pos > 0 && lx_is_alnum(u8_at(fbuf, pos - 1)) { prev_ok = false }
             if prev_ok {
                 let mut q = pos + 3
                 while q < flen {
-                    let mut qb: u8 = 0
-                    unsafe { qb = ptr_read_u8(fbuf, q) }
+                    let qb = u8_at(fbuf, q)
                     if qb == 32 || qb == 9 { q += 1 } else { break }
                 }
                 if q + 5 <= flen && slice_eq_cstr(fbuf, q, 5, "std::") {
@@ -159,17 +169,38 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
     // Load included files BEFORE appending this file's tokens
     let mut k: i64 = 0
     while k < incs_len {
-        let mut inc_sid: i64 = 0
-        unsafe { inc_sid = ptr_read_u64(incs, k) as i64 }
+        let inc_sid = i64_at(incs, k)
         let ok = load_file_recursive(cx, inc_sid)
         if !ok {
-            if incs_cap > 0 { unsafe { free_bytes(incs) } }
+            buf_free_if(incs, incs_cap)
+            buf_free_if(mods, mods_cap)
+            buf_free_if(mod_names, mods_cap)
             free_bytes(fbuf)
             return false
         }
         k += 1
     }
-    if incs_cap > 0 { unsafe { free_bytes(incs) } }
+    buf_free_if(incs, incs_cap)
+
+    // Load `mod <ident>` files recursively with submodule scope (E1005 if missing)
+    let mut mk: i64 = 0
+    while mk < mods_len {
+        let mpath_sid = i64_at(mods, mk)
+        let mname_sid = i64_at(mod_names, mk)
+        let saved_mod = cx.cur_mod_sid
+        cx.cur_mod_sid = mname_sid
+        let mok = load_file_recursive(cx, mpath_sid)
+        cx.cur_mod_sid = saved_mod
+        if !mok {
+            buf_free_if(mods, mods_cap)
+            buf_free_if(mod_names, mods_cap)
+            free_bytes(fbuf)
+            return false
+        }
+        mk += 1
+    }
+    buf_free_if(mods, mods_cap)
+    buf_free_if(mod_names, mods_cap)
 
     // Lex & parse this file directly into shared AST/symbol tables
     lex_buffer(cx, fbuf, flen)
@@ -185,7 +216,7 @@ pub fn load_file_recursive(cx: &mut Compiler, path_sid: i64) -> bool
     let lcap = grow_cap_i64(cx.loaded_cap, cx.loaded_len, 1)
     cx.loaded_sids = buf_grow_i64(cx.loaded_sids, cx.loaded_len, cx.loaded_cap, 1)
     cx.loaded_cap = lcap
-    unsafe { ptr_write_u64(cx.loaded_sids, cx.loaded_len, path_sid as u64) }
+    i64_put(cx.loaded_sids, cx.loaded_len, path_sid)
     cx.loaded_len += 1
     return true
 }

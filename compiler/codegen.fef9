@@ -119,8 +119,7 @@ pub fn cg_emit_ty(cx: &mut Compiler, which: i64, ty: i64)
     if ty_is_ptr(ty) { ir_s(cx, which, "ptr"); return }
     if ty_is_struct_val(ty) {
         let sidx = ty - TY_STRUCT_BASE
-        let mut ssid: i64 = 0
-        unsafe { ssid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        let ssid = struct_name_sid(cx, sidx)
         ir_ch(cx, which, 37)
         ir_sid(cx, which, ssid)
         return
@@ -156,8 +155,7 @@ pub fn cg_ty_sid(cx: &mut Compiler, ty: i64) -> i64
     if ty_is_ptr(ty) { return pool_add_cstr(cx, "ptr") }
     if ty_is_struct_val(ty) {
         let sidx = ty - TY_STRUCT_BASE
-        let mut ssid: i64 = 0
-        unsafe { ssid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        let ssid = struct_name_sid(cx, sidx)
         return pool_join3(cx, "%", pool_ptr(cx, ssid), "")
     }
     return pool_add_cstr(cx, "i64")
@@ -178,20 +176,12 @@ pub fn cg_intern_str(cx: &mut Compiler, sid: i64) -> i64
 {
     let mut i: i64 = 0
     while i < cx.ir_strs_len {
-        let mut existing: i64 = 0
-        unsafe { existing = ptr_read_u64(cx.ir_strs, i) as i64 }
-        if existing == sid {
+        if ir_str_sid(cx, i) == sid {
             return i
         }
         i += 1
     }
-    let idx = cx.ir_strs_len
-    let ncap = grow_cap_i64(cx.ir_strs_cap, cx.ir_strs_len, 1)
-    cx.ir_strs = buf_grow_i64(cx.ir_strs, cx.ir_strs_len, cx.ir_strs_cap, 1)
-    cx.ir_strs_cap = ncap
-    unsafe { ptr_write_u64(cx.ir_strs, idx, sid as u64) }
-    cx.ir_strs_len += 1
-    return idx
+    return ir_str_push(cx, sid)
 }
 
 pub fn cg_emit_ub_trap(cx: &mut Compiler, cond_sid: i64, code: ptr, msg: ptr)
@@ -297,9 +287,7 @@ pub fn cg_lvalue(cx: &mut Compiler, id: i64, out_ty: &mut i64) -> i64
         }
         let sti = find_static(cx, a)
         if sti >= 0 {
-            let mut st_ty: i64 = 0
-            unsafe { st_ty = ptr_read_u64(cx.statics, sti * STATIC_STRIDE + 1) as i64 }
-            *out_ty = st_ty
+            *out_ty = static_ty(cx, sti)
             return pool_join3(cx, "@", pool_ptr(cx, a), "")
         }
         *out_ty = TY_I64
@@ -629,14 +617,8 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
     if kind == NK_IDENT {
         let ci = find_const(cx, a)
         if ci >= 0 {
-            let mut cty: i64 = 0
-            let mut cv: i64 = 0
-            unsafe {
-                cty = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 1) as i64
-                cv = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 2) as i64
-            }
-            cx.last_ty = cty
-            return cg_int_sid(cx, cv)
+            cx.last_ty = const_ty(cx, ci)
+            return cg_int_sid(cx, const_val(cx, ci))
         }
         let mut lt: i64 = 0
         let lp = cg_lvalue(cx, id, &mut lt)
@@ -838,7 +820,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
             let av = cg_emit_expr(cx, kid_get(cx, b + k))
             let pt = param_get(cx, pstart + k, 1)
             let cv = cg_coerce(cx, av, cx.last_ty, pt)
-            unsafe { ptr_write_u64(tmp, k, cv as u64) }
+            i64_put(tmp, k, cv)
             k += 1
         }
         let mut ret_reg: i64 = 0
@@ -853,8 +835,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
         while k < c {
             if k > 0 { ir_s(cx, 2, ", ") }
             let pt = param_get(cx, pstart + k, 1)
-            let mut cv: i64 = 0
-            unsafe { cv = ptr_read_u64(tmp, k) as i64 }
+            let cv = i64_at(tmp, k)
             cg_emit_ty(cx, 2, pt); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv)
             k += 1
         }
@@ -876,8 +857,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
             self_ptr = cg_lvalue(cx, a, &mut st)
             sidx = st - TY_STRUCT_BASE
         }
-        let mut sname_sid: i64 = 0
-        unsafe { sname_sid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+        let sname_sid = struct_name_sid(cx, sidx)
         let msid = pool_join3(cx, pool_ptr(cx, sname_sid), "__", pool_ptr(cx, b))
         let fi = find_fn(cx, msid)
         if fi < 0 { cx.last_ty = TY_VOID; return pool_add_cstr(cx, "0") }
@@ -891,7 +871,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
             let av = cg_emit_expr(cx, kid_get(cx, c + k))
             let pt = param_get(cx, pstart + 1 + k, 1)
             let cv = cg_coerce(cx, av, cx.last_ty, pt)
-            unsafe { ptr_write_u64(tmp, k, cv as u64) }
+            i64_put(tmp, k, cv)
             k += 1
         }
         let mut ret_reg: i64 = 0
@@ -906,8 +886,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
         while k < d {
             ir_s(cx, 2, ", ")
             let pt = param_get(cx, pstart + 1 + k, 1)
-            let mut cv: i64 = 0
-            unsafe { cv = ptr_read_u64(tmp, k) as i64 }
+            let cv = i64_at(tmp, k)
             cg_emit_ty(cx, 2, pt); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv)
             k += 1
         }
@@ -1000,15 +979,7 @@ pub fn cg_emit_expr(cx: &mut Compiler, id: i64) -> i64
 pub fn cg_loop_push(cx: &mut Compiler, brk_sid: i64, cont_sid: i64)
     effects [alloc]
 {
-    let ncap = grow_cap_i64(cx.loop_cap, cx.loop_len, 1)
-    cx.loop_break_lbl = buf_grow_i64(cx.loop_break_lbl, cx.loop_len, cx.loop_cap, 1)
-    cx.loop_cont_lbl = buf_grow_i64(cx.loop_cont_lbl, cx.loop_len, cx.loop_cap, 1)
-    cx.loop_cap = ncap
-    unsafe {
-        ptr_write_u64(cx.loop_break_lbl, cx.loop_len, brk_sid as u64)
-        ptr_write_u64(cx.loop_cont_lbl, cx.loop_len, cont_sid as u64)
-    }
-    cx.loop_len += 1
+    loop_push_lbls(cx, brk_sid, cont_sid)
 }
 
 pub fn cg_emit_stmt(cx: &mut Compiler, id: i64)
@@ -1188,8 +1159,7 @@ pub fn cg_emit_stmt(cx: &mut Compiler, id: i64)
     }
     if kind == NK_BREAK {
         if cx.loop_len > 0 {
-            let mut lbl: i64 = 0
-            unsafe { lbl = ptr_read_u64(cx.loop_break_lbl, cx.loop_len - 1) as i64 }
+            let lbl = loop_top_break(cx)
             ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, lbl); ir_nl(cx, 2)
             cx.block_term = 1
         }
@@ -1197,8 +1167,7 @@ pub fn cg_emit_stmt(cx: &mut Compiler, id: i64)
     }
     if kind == NK_CONTINUE {
         if cx.loop_len > 0 {
-            let mut lbl: i64 = 0
-            unsafe { lbl = ptr_read_u64(cx.loop_cont_lbl, cx.loop_len - 1) as i64 }
+            let lbl = loop_top_cont(cx)
             ir_s(cx, 2, "  br label %"); ir_sid(cx, 2, lbl); ir_nl(cx, 2)
             cx.block_term = 1
         }
@@ -1210,6 +1179,37 @@ pub fn cg_emit_stmt(cx: &mut Compiler, id: i64)
         } else {
             let rv = cg_emit_expr(cx, a)
             let cv = cg_coerce(cx, rv, cx.last_ty, cx.cur_ret_ty)
+            let mut post_e: i64 = -1
+            if cx.cur_fn_idx >= 0 {
+                post_e = fn_get(cx, cx.cur_fn_idx, 13)
+            }
+            if post_e >= 0 {
+                let res_sid = fn_get(cx, cx.cur_fn_idx, 14)
+                let slot_id = cx.reg_counter
+                cx.reg_counter += 1
+                ir_s(cx, 3, "  %slot."); ir_i64(cx, 3, slot_id); ir_s(cx, 3, " = alloca "); cg_emit_ty(cx, 3, cx.cur_ret_ty); ir_nl(cx, 3)
+                ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, cx.cur_ret_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
+                scope_push(cx)
+                let _ = local_push(cx, res_sid, cx.cur_ret_ty, 0, slot_id)
+                let pval = cg_emit_expr(cx, post_e)
+                let pcond = cg_coerce(cx, pval, cx.last_ty, TY_BOOL)
+                scope_pop(cx)
+                let ok_lbl = cx.lbl_counter
+                cx.lbl_counter += 1
+                let fail_lbl = cx.lbl_counter
+                cx.lbl_counter += 1
+                ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, pcond); ir_s(cx, 2, ", label %post_ok."); ir_i64(cx, 2, ok_lbl); ir_s(cx, 2, ", label %post_fail."); ir_i64(cx, 2, fail_lbl); ir_nl(cx, 2)
+                ir_s(cx, 2, "post_fail."); ir_i64(cx, 2, fail_lbl); ir_s(cx, 2, ":\n")
+                if cx.mode == MODE_MANAGED {
+                    cx.uses_contract_e0602 = 1
+                    cx.uses_puts = 1
+                    cx.uses_exit = 1
+                    ir_s(cx, 2, "  call i32 @puts(ptr @.str_e0602)\n")
+                    ir_s(cx, 2, "  call void @exit(i32 101)\n")
+                }
+                ir_s(cx, 2, "  unreachable\n")
+                ir_s(cx, 2, "post_ok."); ir_i64(cx, 2, ok_lbl); ir_s(cx, 2, ":\n")
+            }
             ir_s(cx, 2, "  ret "); cg_emit_ty(cx, 2, cx.cur_ret_ty); ir_ch(cx, 2, 32); ir_sid(cx, 2, cv); ir_nl(cx, 2)
         }
         cx.block_term = 1
@@ -1287,6 +1287,7 @@ pub fn codegen_program(cx: &mut Compiler)
         let pcnt = fn_get(cx, i, 2)
         let rty = fn_get(cx, i, 3)
         let body = fn_get(cx, i, 8)
+        cx.cur_fn_idx = i
         cx.cur_ret_ty = rty
 
         ir_s(cx, 1, "define ")
@@ -1317,6 +1318,27 @@ pub fn codegen_program(cx: &mut Compiler)
             ir_s(cx, 2, "  store "); cg_emit_ty(cx, 2, pty); ir_s(cx, 2, " %arg."); ir_i64(cx, 2, p); ir_s(cx, 2, ", ptr %slot."); ir_i64(cx, 2, slot_id); ir_nl(cx, 2)
             let _ = local_push(cx, psid, pty, pmut, slot_id)
             p += 1
+        }
+
+        let pre_e = fn_get(cx, i, 12)
+        if pre_e >= 0 {
+            let pval = cg_emit_expr(cx, pre_e)
+            let pcond = cg_coerce(cx, pval, cx.last_ty, TY_BOOL)
+            let ok_lbl = cx.lbl_counter
+            cx.lbl_counter += 1
+            let fail_lbl = cx.lbl_counter
+            cx.lbl_counter += 1
+            ir_s(cx, 2, "  br i1 "); ir_sid(cx, 2, pcond); ir_s(cx, 2, ", label %pre_ok."); ir_i64(cx, 2, ok_lbl); ir_s(cx, 2, ", label %pre_fail."); ir_i64(cx, 2, fail_lbl); ir_nl(cx, 2)
+            ir_s(cx, 2, "pre_fail."); ir_i64(cx, 2, fail_lbl); ir_s(cx, 2, ":\n")
+            if cx.mode == MODE_MANAGED {
+                cx.uses_contract_e0601 = 1
+                cx.uses_puts = 1
+                cx.uses_exit = 1
+                ir_s(cx, 2, "  call i32 @puts(ptr @.str_e0601)\n")
+                ir_s(cx, 2, "  call void @exit(i32 101)\n")
+            }
+            ir_s(cx, 2, "  unreachable\n")
+            ir_s(cx, 2, "pre_ok."); ir_i64(cx, 2, ok_lbl); ir_s(cx, 2, ":\n")
         }
 
         cg_emit_stmt(cx, body)
@@ -1352,15 +1374,9 @@ pub fn codegen_program(cx: &mut Compiler)
     let n_st = cx.structs_len / STRUCT_STRIDE
     i = 0
     while i < n_st {
-        let base = i * STRUCT_STRIDE
-        let mut ssid: i64 = 0
-        let mut fs: i64 = 0
-        let mut fc: i64 = 0
-        unsafe {
-            ssid = ptr_read_u64(cx.structs, base) as i64
-            fs = ptr_read_u64(cx.structs, base + 1) as i64
-            fc = ptr_read_u64(cx.structs, base + 2) as i64
-        }
+        let ssid = struct_name_sid(cx, i)
+        let fs = struct_fields_start(cx, i)
+        let fc = struct_fields_count(cx, i)
         ir_ch(cx, 0, 37); ir_sid(cx, 0, ssid); ir_s(cx, 0, " = type { ")
         let mut k: i64 = 0
         while k < fc {
@@ -1377,12 +1393,8 @@ pub fn codegen_program(cx: &mut Compiler)
     let n_glob = cx.statics_len / STATIC_STRIDE
     i = 0
     while i < n_glob {
-        let mut gsid: i64 = 0
-        let mut gty: i64 = 0
-        unsafe {
-            gsid = ptr_read_u64(cx.statics, i * STATIC_STRIDE) as i64
-            gty = ptr_read_u64(cx.statics, i * STATIC_STRIDE + 1) as i64
-        }
+        let gsid = static_name_sid(cx, i)
+        let gty = static_ty(cx, i)
         ir_ch(cx, 0, 64); ir_sid(cx, 0, gsid); ir_s(cx, 0, " = internal global ")
         cg_emit_ty(cx, 0, gty)
         ir_s(cx, 0, " zeroinitializer\n")
@@ -1396,20 +1408,20 @@ pub fn codegen_program(cx: &mut Compiler)
     if cx.uses_print_u64 != 0 { ir_s(cx, 0, "@.fmt_u64 = private unnamed_addr constant [6 x i8] c\"%llu\\0A\\00\"\n") }
     if cx.uses_print_f64 != 0 { ir_s(cx, 0, "@.fmt_f64 = private unnamed_addr constant [4 x i8] c\"%g\\0A\\00\"\n") }
     if cx.uses_print_hex != 0 { ir_s(cx, 0, "@.fmt_hex = private unnamed_addr constant [6 x i8] c\"%llx\\0A\\00\"\n") }
+    if cx.uses_contract_e0601 != 0 { ir_s(cx, 0, "@.str_e0601 = private unnamed_addr constant [37 x i8] c\"[CONTRACT E0601] Precondition failed\\00\"\n") }
+    if cx.uses_contract_e0602 != 0 { ir_s(cx, 0, "@.str_e0602 = private unnamed_addr constant [38 x i8] c\"[CONTRACT E0602] Postcondition failed\\00\"\n") }
 
     // String literal constants
     i = 0
     while i < cx.ir_strs_len {
-        let mut sid: i64 = 0
-        unsafe { sid = ptr_read_u64(cx.ir_strs, i) as i64 }
+        let sid = ir_str_sid(cx, i)
         let sp = pool_ptr(cx, sid)
         let slen = cstr_len(sp)
         ir_s(cx, 0, "@.str."); ir_i64(cx, 0, i); ir_s(cx, 0, " = private unnamed_addr constant [")
         ir_i64(cx, 0, slen + 1); ir_s(cx, 0, " x i8] c\"")
         let mut j: i64 = 0
         while j < slen {
-            let mut ch: u8 = 0
-            unsafe { ch = ptr_read_u8(sp, j) }
+            let ch = u8_at(sp, j)
             if ch >= 32 && ch <= 126 && ch != 34 && ch != 92 {
                 ir_ch(cx, 0, ch)
             } else {

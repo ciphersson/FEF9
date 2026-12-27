@@ -1,7 +1,7 @@
 // SPEC: 5.3
 // EXPECT: FAIL E0404
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0404
 
 pub fn dangle() -> &i64

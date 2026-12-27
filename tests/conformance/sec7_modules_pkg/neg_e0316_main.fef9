@@ -1,7 +1,7 @@
 // SPEC: 3.5
 // EXPECT: FAIL E0316
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0316
 
 mod neg_e0316_private_mod

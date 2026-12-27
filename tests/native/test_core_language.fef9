@@ -1,0 +1,137 @@
+module tests::native::core_language
+
+// ============================================================================
+// Pure-FEF9 Native Test Suite: Core Language (Work Package 4.5)
+// Covers primitives (f32/f64/i128/u128), generics + traits, tagged enums +
+// exhaustive match, Option/Result + ?, closures, and @ matrix multiplication.
+// Zero extern "C", zero unsafe, strict-lint clean.
+// ============================================================================
+
+trait Doubleable {
+    fn doubled(&self) -> i64
+}
+
+struct Num {
+    v: i64
+}
+
+impl Doubleable for Num {
+    pub fn doubled(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.v * 2
+    }
+}
+
+enum Op {
+    Add(i64, i64),
+    Mul(i64, i64),
+    Neg(i64)
+}
+
+pub fn eval_op(op: Op) -> i64
+    effects [no_alloc]
+{
+    match op {
+        Op::Add(a, b) => { return a + b },
+        Op::Mul(a, b) => { return a * b },
+        Op::Neg(x) => { return 0 - x }
+    }
+}
+
+pub fn pick_max<T>(a: T, b: T) -> T
+    effects [no_alloc]
+{
+    if a > b { return a }
+    return b
+}
+
+pub fn safe_div(a: i64, b: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if b == 0 {
+        return Result::<i64, i32>::Err(1)
+    }
+    return Result::<i64, i32>::Ok(a / b)
+}
+
+pub fn chained_div(a: i64, b: i64, c: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    let q1 = safe_div(a, b)?
+    let q2 = safe_div(q1, c)?
+    return Result::<i64, i32>::Ok(q2)
+}
+
+pub fn matmul_2x2(a: f64[2, 2], b: f64[2, 2]) -> f64[2, 2]
+    effects [no_alloc]
+{
+    return a @ b
+}
+
+pub fn run_all_checks() -> i32
+    effects [no_alloc]
+{
+    // Primitives: f32, f64, i128, u128
+    let xf: f32 = 1.5 as f32
+    let yf: f32 = 2.5 as f32
+    if ((xf + yf) as i64) != 4 { return 1 }
+    let bi: i128 = 1000000000000 as i128
+    let bi2: i128 = 2000000000000 as i128
+    if (bi + bi2) != (3000000000000 as i128) { return 2 }
+    let bu: u128 = 42 as u128
+    if (bu * (2 as u128)) != (84 as u128) { return 3 }
+
+    // Generics & trait impl
+    let m = pick_max::<i64>(17, 42)
+    if m != 42 { return 4 }
+    let n = Num { v: 21 }
+    if n.doubled() != 42 { return 5 }
+
+    // Tagged enums & exhaustive match
+    if eval_op(Op::Add(19, 23)) != 42 { return 6 }
+    if eval_op(Op::Mul(6, 7)) != 42 { return 7 }
+    if eval_op(Op::Neg(-42)) != 42 { return 8 }
+
+    // Result + ? propagation
+    match chained_div(168, 2, 2) {
+        Ok(v) => { if v != 42 { return 9 } },
+        Err(_) => { return 10 }
+    }
+    match chained_div(100, 0, 2) {
+        Ok(_) => { return 11 },
+        Err(e) => { if e != 1 { return 12 } }
+    }
+
+    // Matrix multiplication operator @
+    let mut a: f64[2, 2] = [0.0; 4]
+    a[0, 0] = 1.0
+    a[0, 1] = 2.0
+    a[1, 0] = 3.0
+    a[1, 1] = 4.0
+    let mut b: f64[2, 2] = [0.0; 4]
+    b[0, 0] = 2.0
+    b[0, 1] = 0.0
+    b[1, 0] = 1.0
+    b[1, 1] = 2.0
+    let c = matmul_2x2(a, b)
+    if (c[0, 0] as i64) != 4 { return 13 }
+    if (c[0, 1] as i64) != 4 { return 14 }
+    if (c[1, 0] as i64) != 10 { return 15 }
+    if (c[1, 1] as i64) != 8 { return 16 }
+
+    return 0
+}
+
+@test
+pub fn test_core_language_suite()
+    effects [no_alloc]
+{
+    let _rc = run_all_checks()
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    return run_all_checks()
+}

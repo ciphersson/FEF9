@@ -20,16 +20,26 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 - [RPi4 Bare-Metal Kernel](kernel/hello_rpi4.fef9): Bare-metal AArch64 Raspberry Pi 4 UART kernel (`--mode=bare`).
 - [Unbiased Benchmarks](benchmark_unbiased/RESULTS.md): 6-language benchmark methodology and results vs C++, Rust, Fortran, JavaScript, and Python.
 
+## Pure-FEF9 Tools & Native Tests
+- [Conformance Runner](tools/fef9_conformance.fef9): Standalone zero-`unsafe` pure-FEF9 conformance runner (`--stage0`, `--stage2`, `--format=json`).
+- [Canonical Formatter & Linter](tools/fef9_fmt_lint.fef9): Pure-FEF9 idempotent `fmt` and strict `lint` (`L0101`-`L0108`).
+- [Package & Lockfile Tool](tools/fef9_pkg.fef9): Pure-FEF9 SHA-256 lockfile (`E1003`) and effect/SemVer auditor (`E0501`/`E0502`/`E1004`).
+- [Language Server](tools/fef9_lsp.fef9): Pure-FEF9 JSON-RPC 2.0 LSP (`initialize`, diagnostics, `hover`, `definition`, `completion`).
+- [Core Native Tests](tests/native/test_core_language.fef9): Zero-`unsafe` pure-FEF9 `@test` suite for core language features.
+- [Collections & Arena Tests](tests/native/test_collections_arena_drop.fef9): Zero-`unsafe` `@test` suite for `Vec`, `String`, `HashMap`, `Arena`, and `Drop`.
+- [Security Native Tests](tests/native/test_security_json_crypto_cpu.fef9): Zero-`unsafe` `@test` suite for JSON, crypto, and CPU dispatch.
+
 ## Standard Library Modules
-- [arena.fef9](fef9c/std/arena.fef9): Zero-`unsafe` generational `Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`.
-- [collections.fef9](fef9c/std/collections.fef9): `Box<T>`, `Vec<T>`, `HashMap<K, V>` with deterministic `Drop`.
-- [string.fef9](fef9c/std/string.fef9): Owned UTF-8 `String` with `Drop`.
-- [fs.fef9](fef9c/std/fs.fef9): Streaming `File` I/O, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`.
-- [time.fef9](fef9c/std/time.fef9): `Instant`, `Duration`, `unix_timestamp`, `sleep_ms`.
-- [sync.fef9](fef9c/std/sync.fef9): `AtomicI64`, `AtomicBool`, `MutexI64`, `Channel<T>`.
-- [thread.fef9](fef9c/std/thread.fef9): `spawn`, `JoinHandle`, `sleep_ms`, `yield_now`.
-- [crypto.fef9](fef9c/std/crypto.fef9): Pure-FEF9 SHA-256, HMAC-SHA256, ChaCha20-Poly1305, `ct_eq`.
-- [net.fef9](fef9c/std/net.fef9): Native TCP/UDP/DNS networking primitives.
-- [http.fef9](fef9c/std/http.fef9): Native HTTP client and server helpers.
-- [json.fef9](fef9c/std/json.fef9): Pure-FEF9 JSON parser helpers.
-- [regex.fef9](fef9c/std/regex.fef9): Pure-FEF9 regular expression matcher.
+- [arena.fef9](std/arena.fef9): Zero-`unsafe` generational `Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`.
+- [collections.fef9](std/collections.fef9): `Box<T>`, `Vec<T>`, `HashMap<K, V>` with deterministic `Drop`.
+- [string.fef9](std/string.fef9): Owned UTF-8 `String` with `Drop`.
+- [fs.fef9](std/fs.fef9): Streaming `File` I/O, `exists`, `is_dir`, `create_dir`, `read_dir`, `remove_file`.
+- [time.fef9](std/time.fef9): `Instant`, `Duration`, `unix_timestamp`, `sleep_ms`.
+- [sync.fef9](std/sync.fef9): `AtomicI64`, `AtomicBool`, `MutexI64`, `Channel<T>`.
+- [thread.fef9](std/thread.fef9): `spawn`, `JoinHandle`, `sleep_ms`, `yield_now`.
+- [crypto.fef9](std/crypto.fef9): Pure-FEF9 SHA-256, HMAC-SHA256, ChaCha20-Poly1305, `ct_eq`.
+- [net.fef9](std/net.fef9): Native TCP/UDP/DNS networking primitives.
+- [http.fef9](std/http.fef9): Native HTTP client and server helpers.
+- [json.fef9](std/json.fef9): Pure-FEF9 RFC 8259 JSON parser and validator helpers.
+- [json_derive.fef9](std/json_derive.fef9): Pure-FEF9 `@json` derive runtime helpers (extracted from Rust).
+- [regex.fef9](std/regex.fef9): Pure-FEF9 regular expression matcher.

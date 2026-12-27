@@ -6,17 +6,17 @@
   <img alt="FEF9 (Frank Edward Forrester 9000) Logo" src="assets/fef9-logo-light.png" width="380">
 </picture>
 
-# FEF9 `v1.1.0`
+# FEF9 `v1.2.0`
 
 **Experimental programming language derived from a joke prompt to create a language that mixes Fortran & JavaScript with Rust to make a totally new programming language that is...  Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
 
 *Fortran-class numerical throughput. Rust-class safety with zero manual lifetime annotations. Modern ergonomics. AI-native clarity.*
 
-[![Version](https://img.shields.io/badge/version-1.1.0-FFC107?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-FFC107?style=for-the-badge)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0D6EFD?style=for-the-badge)](LICENSE)
 [![LLVM 20](https://img.shields.io/badge/backend-LLVM%2020-262B31?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
 [![Self-Hosted](https://img.shields.io/badge/self--hosted-Stage--2%20fixed%20point-FF6B00?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
-[![Conformance](https://img.shields.io/badge/conformance-54%2F54%20S0%20%7C%2024%2F24%20S2-198754?style=for-the-badge)](tests/conformance/)
+[![Conformance](https://img.shields.io/badge/conformance-54%2F54%20S0%20%7C%2037%2F37%20S2-198754?style=for-the-badge)](tests/conformance/)
 [![Bare-Metal](https://img.shields.io/badge/bare--metal-Raspberry%20Pi%204-C51A4A?style=for-the-badge)](docs/BARE_METAL_RPI4.md)
 
 [![Download Frank's FEF9 DOOM 442KB](https://img.shields.io/badge/%E2%AC%87%20Frank%27s%20FEF9%20DOOM!-442%20KB%20EXE-E63946?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe)
@@ -24,7 +24,7 @@
 [![DOOM Showcase](https://img.shields.io/badge/Screenshots%20%26%20Video-FEF9__DOOM9000-00B4D8?style=for-the-badge)](examples/FEF9_DOOM9000/)
 [![Download WinTask 9000](https://img.shields.io/badge/%E2%AC%87%20WinTask%209000-302.5%20KB%20EXE-2B9348?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_WinTask_9000/releases/FEF9_WinTask_9000.exe)
 
-[Quick Start](#quick-start) | [Showcase Downloads](#showcase-apps-ready-to-run-windows-exes) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
+[Quick Start](#quick-start) | [What's New in v1.2.0](#whats-new-in-v120-pure-fef9-core-upgrade) | [Showcase Downloads](#showcase-apps-ready-to-run-windows-exes) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
 
 </div>
 
@@ -46,6 +46,22 @@
 
 ---
 
+## What's New in `v1.2.0` (Pure-FEF9 Core Upgrade)
+
+`v1.2.0` moves major pieces of the FEF9 toolchain, standard library, test suite, and self-hosted compiler out of Rust/Python and into **100% pure, zero-`unsafe` FEF9** while preserving full speed and security guarantees:
+
+- **Pure-FEF9 Developer Toolchain (`tools/`):** Added 4 standalone, zero-`unsafe`, zero-`extern "C"` binaries (`135-209 KB` release executables, strict-lint clean, compact `--format=json` / JSON-RPC 2.0):
+  - `fef9_conformance`: Runs the full spec conformance suite **`1.20x` faster than Python** (`3.84 s` JSON vs `4.61 s`).
+  - `fef9_fmt_lint`: Byte-for-byte idempotent canonical formatter (`fmt --check`/`--write`) and strict linter (`L0101`-`L0108`).
+  - `fef9_pkg`: FIPS 180-4 SHA-256 package lockfile (`init`/`lock`/`verify`, `E1003`) and manifest/effect auditor (`E1004`, `E0501`, `E0502`).
+  - `fef9_lsp`: Binary-safe `Content-Length` framed JSON-RPC 2.0 Language Server (`initialize`, diagnostics, `hover`, `definition`, `completion`).
+- **Stage-2 Pure-FEF9 Compiler Upgrade (`compiler/`):** Expanded Stage-2 conformance from **`24/24` -> `37/37`** with `pre`/`post` runtime contracts (`E0601`/`E0602`), `mod` + visibility (`E0316`/`E1005`), lexer/typeck/borrowck parity, and `v1.0.1` security parity. Switched Stage-2 to portable `-march=x86-64` default with opt-in `--target-cpu=<CPU>` and cross-platform LLVM tool discovery. Consolidated low-level memory/symbol helpers into `compiler/ast.fef9` so **all 8 higher-level compiler passes have `0` `unsafe { }` blocks**.
+- **Top-Level Pure-FEF9 Standard Library (`std/`) & Native Tests (`tests/native/`):** Promoted all **`21` `.fef9` stdlib modules** out of `fef9c/std/` to top-level `std/` (20 top-level + `std/net/http.fef9`), including `std/json_derive.fef9` extracted out of Rust (`fef9c/src/reflection.rs` reduced from `831` -> `237` lines). Added 3 zero-`unsafe`, zero-`extern "C"` native `@test` suites covering core language, collections/arena/`Drop`, and security/JSON/crypto/CPU dispatch.
+- **Triple-Bootstrap CI & Automated Release Bundles:** `.github/workflows/ci.yml` now verifies the top-level `std/` layout, cross-platform LLM spec budget, **Stage-2 == Stage-3 SHA-256 fixed point**, all 4 pure-FEF9 tools, and native `@test` suites. `.github/workflows/release.yml` packages `fef9c`, `fef9c_stage2` (Windows), top-level `std/`, and all 4 pure-FEF9 tools into every GitHub Release.
+- **Zero Speed or Security Regression:** Verified live across all benchmarks (`6/9` faster than `v0.6.0` under `--target-cpu=native`, `matmul_intrinsic` `138.9 ms` portable, `8/8` exact SHA-256 output matches), **`75/75` integration tests**, and **`5,000/5,000` fuzz inputs** with `0` warnings.
+
+---
+
 ## Why FEF9?
 
 **FEF9** (*Frank Edward Forrester 9000*) is an LLVM-backed systems, numerical, and application programming language designed around **four equal pillars**:
@@ -55,7 +71,7 @@
 3. **Modern Ergonomics:** Newline-terminated syntax (no trailing semicolons), generics + const generics + traits, algebraic enums with exhaustive `match`, `Option<T>` / `Result<T, E>` + `?`, owned `String` / `Vec<T>` / `HashMap<K, V>`, closures, `@json` reflection, and stackless `async fn` / `.await`.
 4. **Built for AI Agents & LLMs:** Explicit local effect contracts, one canonical syntax, structured JSON diagnostics, strict `unsafe`/`ffi` boundaries (`E0901`-`E0902`), and reproducible SHA-256 lockfiles (`E0903`, `E1003`).
 
-> **Self-hosted & verified:** FEF9 `v1.1.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 170 functions) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
+> **Self-hosted & verified:** FEF9 `v1.2.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 168 functions, `0` `unsafe { }` blocks across all 8 passes) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
 
 ---
 
@@ -134,7 +150,7 @@ pub pure fn square(x: i64) -> i64
 pub fn main() -> i32
     effects [io]
 {
-    println_str("Hello from FEF9 v1.1.0!")
+    println_str("Hello from FEF9 v1.2.0!")
     print_i64(square(7))
     return 0
 }
@@ -173,7 +189,7 @@ pub fn demo() -> i64
     v.push(10)
     v.push(32)
     let mut s = String::from("FEF9")
-    s.push_str(" v1.1.0")
+    s.push_str(" v1.2.0")
     return v.len() + s.len()
 }
 ```
@@ -241,24 +257,27 @@ flowchart LR
     S0["Stage-0<br/>(Rust fef9c)"] -->|compiles compiler/| S1["Stage-1<br/>fef9c_stage1"]
     S1 -->|compiles compiler/| S2["Stage-2<br/>fef9c_stage2 + stage2.ll"]
     S2 -->|compiles compiler/| S3["Stage-3<br/>fef9c_stage3 + stage3.ll"]
-    S2 -.->|"SHA-256 bit-for-bit match<br/>956,335 bytes"| S3
+    S2 -.->|"SHA-256 bit-for-bit match<br/>1,045,073 bytes"| S3
 ```
 
-Fixed-point hash verified on `compiler/main.fef9` (11 modules, 170 functions):
+Fixed-point hash verified on `compiler/main.fef9` (11 modules, 168 functions):
 ```text
-stage2.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B42DC3D2F1BAA600BD
-stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B42DC3D2F1BAA600BD
+stage2.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
+stage3.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
 ```
 
 ---
 
-## Feature & Verification Status (`v1.1.0`)
+## Feature & Verification Status (`v1.2.0`)
 
 | Area | Status |
 | --- | --- |
 | Formal Language Spec | [`spec/FEF9_SPEC_1.0.md`](spec/FEF9_SPEC_1.0.md) (Sections 1-7 + complete Diagnostic Code Registry) |
-| Conformance Suite | Stage-0 **`54/54`**, Stage-2 **`24/24`**, 100% of documented diagnostic codes tested |
-| Integration & Fuzz Tests | **`71/71`** integration tests, **`5,000/5,000`** fuzz inputs (0 panics) |
+| Conformance Suite | Stage-0 **`54/54`**, Stage-2 **`37/37`**, pure-FEF9 runner (`tools/fef9_conformance.fef9`, `1.20x` faster than Python) |
+| Integration, Native & Fuzz Tests | **`75/75`** integration tests, **`3`** zero-`unsafe` native `.fef9` `@test` suites (`tests/native/`), **`5,000/5,000`** fuzz inputs (0 panics) |
+| Pure-FEF9 Core Toolchain (`tools/`) | 4 standalone zero-`unsafe`, zero-`extern "C"` binaries: `fef9_conformance`, `fef9_fmt_lint`, `fef9_pkg`, `fef9_lsp` (`135-209 KB`) |
+| Top-Level Pure-FEF9 Stdlib (`std/`) | **`21` `.fef9` modules** promoted out of `fef9c/std/`, including `std/json_derive.fef9` (`-594` lines of Rust) |
+| Stage-2 Compiler Safety | Portable `-march=x86-64` default + `--target-cpu=<CPU>`, `pre`/`post` contracts, `mod` visibility, **`0` `unsafe { }` blocks** across all 8 passes |
 | Security Hardening | Phases 1-7 + `v1.0.1` audit complete: UAF, 65k-slot poisoned `--check-ub`, `String`/`Vec`/`HashMap` ownership, RFC 8259 JSON hardening, `unsafe`-proof effects, unconditional slice bounds checks |
 | Safe Arena API | Pure-FEF9 zero-`unsafe` generational `std::arena` (`Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`) with `[ARENA E0707]`/`[ARENA E0708]` traps |
 | Portable SIMD Dispatch | Portable `x86-64` baseline + runtime `CPUID`/`XGETBV` dispatch (`_sse2`, `_avx`, `_avx2_fma`), opt-in `--target-cpu=<CPU>` |
@@ -290,8 +309,8 @@ stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B
 
 ## Roadmap
 
-- **Shipped (`v0.6.0` - `v1.1.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, conformance suite, Security Fix Plan Phases 1-7 + `v1.0.1` audit hardening, `std::arena`, runtime `CPUID`/`XGETBV` SIMD dispatch, dead-function DCE / `--profile-phases`, and AI-first tooling (`3.20`-`3.22`: `FEF9_LLM_SPEC.md`, `llms.txt`, `check --format=json`, canonical `fmt`/`lint`).
-- **Next:** Security Phases 8 (Linux portability & CI) and 9 (benchmark fairness & equal-algorithm controls), followed by remaining AI-native milestones (`3.23`-`3.25`: fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary audit JSON, and public idiomatic corpus + eval suite).
+- **Shipped (`v0.6.0` - `v1.2.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, conformance suite, Security Fix Plan Phases 1-7 + `v1.0.1` audit hardening, `std::arena`, runtime `CPUID`/`XGETBV` SIMD dispatch, dead-function DCE / `--profile-phases`, AI-first tooling (`3.20`-`3.22`), and the **Pure-FEF9 Core Upgrade (`4.1`-`4.7`: top-level `std/`, 4 standalone pure-FEF9 tools, Stage-2 `37/37` with `0` `unsafe` across 8 passes, 3 native `.fef9` test suites, triple-bootstrap CI/release workflows)**.
+- **Next:** Security Phases 8 (Linux portability & CI) and 9 (benchmark fairness & equal-algorithm controls), remaining 17 Stage-2 conformance items (`37/54 -> 54/54`), and remaining AI-native milestones (`3.23`-`3.25`: fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary audit JSON, and public idiomatic corpus + eval suite).
 - **Future (Paused):** ForgeOS experimental operating system written 100% in FEF9 is intentionally paused while the FEF9 ecosystem and showcase applications mature.
 
 ---
@@ -300,19 +319,22 @@ stage3.ll: 956,335 bytes  SHA256=38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B
 
 ```text
 .
-├── fef9c/               # Stage-0 Rust compiler, stdlib (std/), and integration/fuzz tests
+├── fef9c/               # Stage-0 Rust compiler and integration/fuzz tests
+├── std/                 # Top-level pure-FEF9 standard library (21 modules incl. arena & json_derive)
 ├── compiler/            # Stage-2 pure-FEF9 self-hosted compiler (11 modules + selfhost_front.fef9)
+├── tools/               # Standalone pure-FEF9 CLI tools (conformance, fmt/lint, pkg, lsp)
 ├── spec/                # Formal normative specification (FEF9_SPEC_1.0.md)
 ├── tests/conformance/   # Section-by-section conformance suite & Python runner
+├── tests/native/        # Zero-unsafe pure-FEF9 @test suites (core, collections/arena, security)
 ├── kernel/              # Bare-metal Raspberry Pi 4 kernel example, linker script, boot checklist
 ├── ide/vscode-fef9/     # VS Code extension & TextMate grammar
-├── examples/            # Concise runnable FEF9 examples
+├── examples/            # Runnable examples incl. FEF9_DOOM9000 and FEF9_WinTask_9000
 ├── apps/weather_66434/  # Real desktop GUI weather app written in FEF9
 ├── benchmarks/          # Suite 1: FEF9 vs C++ vs Rust
 ├── benchmark_unbiased/  # Suite 2: Unbiased 6-language benchmark suite & RESULTS.md
 ├── docs/                # In-depth user, compiler, stdlib, and AI guides
 ├── assets/              # Dual-theme logo assets
-└── .github/             # CI workflow, issue templates, PR template
+└── .github/             # Triple-bootstrap CI, automated release workflow, templates
 ```
 
 ---

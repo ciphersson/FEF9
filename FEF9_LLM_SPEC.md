@@ -1,4 +1,4 @@
-# FEF9 LLM Spec (v1.1.0)
+# FEF9 LLM Spec (v1.2.0)
 
 Prompt-ready mental model for **FEF9** (`.fef9`), a fast, safe, effect-checked, self-hosted LLVM 20 systems language. Goal: minimum end-to-end tokens, 1-turn compile & lint pass.
 

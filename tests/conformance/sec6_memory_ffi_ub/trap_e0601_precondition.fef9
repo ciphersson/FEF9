@@ -1,7 +1,7 @@
 // SPEC: 6.3
 // EXPECT: RUN_TRAP E0601
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0601
 
 pub pure fn need_pos(x: i64) -> i64

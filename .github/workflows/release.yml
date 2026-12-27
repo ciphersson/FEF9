@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing git tag to publish (e.g. v1.1.0)"
+        description: "Existing git tag to publish (e.g. v2.0.0)"
         required: true
         type: string
 
@@ -103,14 +103,20 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: zip
             bin: fef9c.exe
+            stage2_bin: fef9c_stage2.exe
+            tool_ext: ".exe"
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
             bin: fef9c
+            stage2_bin: fef9c_stage2
+            tool_ext: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             ext: tar.gz
             bin: fef9c
+            stage2_bin: fef9c_stage2
+            tool_ext: ""
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository at tag
@@ -121,9 +127,51 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release compiler
+      - name: Install LLVM/Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+
+      - name: Check LLVM/Clang (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm || true
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Stage-0 compiler
         working-directory: fef9c
         run: cargo build --release
+
+      - name: Build Stage-2 pure-FEF9 compiler and tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BIN: ${{ matrix.bin }}
+          STAGE2_BIN: ${{ matrix.stage2_bin }}
+          TOOL_EXT: ${{ matrix.tool_ext }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $s0 = "fef9c\target\release\$BIN"
+          New-Item -ItemType Directory -Force -Path dist_tools | Out-Null
+          & $s0 build compiler\main.fef9 --release -o "dist_tools\$STAGE2_BIN"
+          foreach ($tool in @('fef9_conformance', 'fef9_fmt_lint', 'fef9_pkg', 'fef9_lsp')) {
+            & $s0 build "tools\$tool.fef9" --release -o "dist_tools\$tool$TOOL_EXT"
+          }
+
+      - name: Build pure-FEF9 tools (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          BIN: ${{ matrix.bin }}
+          TOOL_EXT: ${{ matrix.tool_ext }}
+        run: |
+          set -euo pipefail
+          S0="fef9c/target/release/$BIN"
+          mkdir -p dist_tools
+          for tool in fef9_conformance fef9_fmt_lint fef9_pkg fef9_lsp; do
+            "$S0" build "tools/${tool}.fef9" --release -o "dist_tools/${tool}${TOOL_EXT}"
+          done
 
       - name: Package release archive and SHA-256 (Windows)
         if: runner.os == 'Windows'
@@ -137,7 +185,8 @@ jobs:
           $stage = "fef9-$TAG-$TARGET"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "fef9c\target\release\$BIN" "$stage\$BIN"
-          Copy-Item -Recurse "fef9c\std" "$stage\std"
+          Copy-Item -Recurse "std" "$stage\std"
+          Get-ChildItem "dist_tools" | Copy-Item -Destination $stage
           foreach ($doc in @('LICENSE', 'README.md', 'CHANGELOG.md', 'FEF9_LLM_SPEC.md', 'llms.txt')) {
             if (Test-Path $doc) { Copy-Item $doc "$stage\$doc" }
           }
@@ -158,7 +207,8 @@ jobs:
           STAGE="fef9-${TAG}-${TARGET}"
           mkdir -p "$STAGE"
           cp "fef9c/target/release/$BIN" "$STAGE/$BIN"
-          cp -R "fef9c/std" "$STAGE/std"
+          cp -R "std" "$STAGE/std"
+          cp dist_tools/* "$STAGE/"
           for doc in LICENSE README.md CHANGELOG.md FEF9_LLM_SPEC.md llms.txt; do
             if [[ -f "$doc" ]]; then cp "$doc" "$STAGE/$doc"; fi
           done

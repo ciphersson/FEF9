@@ -1,7 +1,7 @@
 // SPEC: 1.4
 // EXPECT: FAIL E0103
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0103
 
 pub fn f() -> u8

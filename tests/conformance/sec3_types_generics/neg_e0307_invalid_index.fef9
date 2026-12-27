@@ -1,7 +1,7 @@
 // SPEC: 3.2
 // EXPECT: FAIL E0307
 // MODE: managed
-// STAGE2: no
+// STAGE2: yes
 module conf::e0307
 
 pub fn f() -> i64

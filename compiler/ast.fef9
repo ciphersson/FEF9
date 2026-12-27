@@ -190,7 +190,7 @@ const ENUM_STRIDE: i64 = 3    // name_sid, vars_start, vars_count
 const VAR_STRIDE: i64 = 2     // name_sid, val
 const CONST_STRIDE: i64 = 4   // name_sid, ty, val, is_neg
 const STATIC_STRIDE: i64 = 4  // name_sid, ty, is_mut, is_zero_arr
-const FN_STRIDE: i64 = 12     // name_sid, params_start, params_count, ret_ty, eff_mask, is_pure, is_extern, is_no_mangle, body_node, line, col, is_impl
+const FN_STRIDE: i64 = 17     // name_sid, params_start, params_count, ret_ty, eff_mask, is_pure, is_extern, is_no_mangle, body_node, line, col, is_impl, pre_expr, post_expr, post_res_sid, is_pub, mod_sid
 const PARAM_STRIDE: i64 = 3   // name_sid, ty, is_mut
 const LOCAL_STRIDE: i64 = 6   // name_sid, ty, is_mut, slot_id, is_moved, borrow_state (0=none,1=imm,2=mut)
 
@@ -276,6 +276,7 @@ pub struct Compiler {
     scope_len: i64,
     scope_cap: i64,
     cur_fn_idx: i64,
+    cur_mod_sid: i64,
     cur_unsafe_depth: i64,
     cur_ret_ty: i64,
     cur_eff_mask: i64,
@@ -290,6 +291,7 @@ pub struct Compiler {
     check_ub: i64,
     release: i64,
     target_sid: i64,
+    target_cpu_sid: i64,
     linker_sid: i64,
     raw_bin_sid: i64,
     out_sid: i64,
@@ -350,6 +352,8 @@ pub struct Compiler {
     uses_ssub_ovf: i64,
     uses_smul_ovf: i64,
     uses_str_eq: i64,
+    uses_contract_e0601: i64,
+    uses_contract_e0602: i64,
     has_kernel_main: i64
 }
 
@@ -418,6 +422,262 @@ pub fn grow_cap_i64(cap: i64, len: i64, need_extra: i64) -> i64
     if ncap < 64 { ncap = 64 }
     while ncap < need { ncap = ncap * 2 }
     return ncap
+}
+
+// ---- Encapsulated Safe Memory & Symbol-Table Substrate (4.6) ----
+// All 8 higher-level compiler passes route raw buffer and table accesses
+// through these helpers so those passes contain ZERO `unsafe { }` blocks.
+pub fn u8_at(buf: ptr, idx: i64) -> u8
+    effects [no_alloc]
+{
+    let mut v: u8 = 0
+    unsafe { v = ptr_read_u8(buf, idx) }
+    return v
+}
+
+pub fn u8_at_checked(buf: ptr, len: i64, idx: i64) -> u8
+    effects [no_alloc]
+{
+    if idx < 0 || idx >= len { return 0 }
+    let mut v: u8 = 0
+    unsafe { v = ptr_read_u8(buf, idx) }
+    return v
+}
+
+pub fn u8_put(buf: ptr, idx: i64, val: u8)
+    effects [no_alloc]
+{
+    unsafe { ptr_write_u8(buf, idx, val) }
+}
+
+pub fn i64_at(buf: ptr, idx: i64) -> i64
+    effects [no_alloc]
+{
+    let mut v: i64 = 0
+    unsafe { v = ptr_read_u64(buf, idx) as i64 }
+    return v
+}
+
+pub fn i64_put(buf: ptr, idx: i64, val: i64)
+    effects [no_alloc]
+{
+    unsafe { ptr_write_u64(buf, idx, val as u64) }
+}
+
+pub fn buf_free_if(p: ptr, cap: i64)
+    effects [alloc]
+{
+    if cap > 0 {
+        unsafe { free_bytes(p) }
+    }
+}
+
+pub fn struct_name_sid(cx: &Compiler, sidx: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.structs, sidx * STRUCT_STRIDE)
+}
+
+pub fn struct_fields_start(cx: &Compiler, sidx: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.structs, sidx * STRUCT_STRIDE + 1)
+}
+
+pub fn struct_fields_count(cx: &Compiler, sidx: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.structs, sidx * STRUCT_STRIDE + 2)
+}
+
+pub fn static_name_sid(cx: &Compiler, sti: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.statics, sti * STATIC_STRIDE)
+}
+
+pub fn static_ty(cx: &Compiler, sti: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.statics, sti * STATIC_STRIDE + 1)
+}
+
+pub fn static_is_mut(cx: &Compiler, sti: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.statics, sti * STATIC_STRIDE + 2)
+}
+
+pub fn const_ty(cx: &Compiler, ci: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.consts, ci * CONST_STRIDE + 1)
+}
+
+pub fn const_val(cx: &Compiler, ci: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.consts, ci * CONST_STRIDE + 2)
+}
+
+pub fn ir_str_sid(cx: &Compiler, idx: i64) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.ir_strs, idx)
+}
+
+pub fn ir_str_push(cx: &mut Compiler, sid: i64) -> i64
+    effects [alloc]
+{
+    let idx = cx.ir_strs_len
+    let ncap = grow_cap_i64(cx.ir_strs_cap, cx.ir_strs_len, 1)
+    cx.ir_strs = buf_grow_i64(cx.ir_strs, cx.ir_strs_len, cx.ir_strs_cap, 1)
+    cx.ir_strs_cap = ncap
+    i64_put(cx.ir_strs, idx, sid)
+    cx.ir_strs_len += 1
+    return idx
+}
+
+pub fn loop_push_lbls(cx: &mut Compiler, brk_sid: i64, cont_sid: i64)
+    effects [alloc]
+{
+    let ncap = grow_cap_i64(cx.loop_cap, cx.loop_len, 1)
+    cx.loop_break_lbl = buf_grow_i64(cx.loop_break_lbl, cx.loop_len, cx.loop_cap, 1)
+    cx.loop_cont_lbl = buf_grow_i64(cx.loop_cont_lbl, cx.loop_len, cx.loop_cap, 1)
+    cx.loop_cap = ncap
+    i64_put(cx.loop_break_lbl, cx.loop_len, brk_sid)
+    i64_put(cx.loop_cont_lbl, cx.loop_len, cont_sid)
+    cx.loop_len += 1
+}
+
+pub fn loop_top_break(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.loop_break_lbl, cx.loop_len - 1)
+}
+
+pub fn loop_top_cont(cx: &Compiler) -> i64
+    effects [no_alloc]
+{
+    return i64_at(cx.loop_cont_lbl, cx.loop_len - 1)
+}
+
+pub fn field_push(cx: &mut Compiler, name_sid: i64, fty: i64, idx: i64)
+    effects [alloc]
+{
+    let fcap = grow_cap_i64(cx.fields_cap, cx.fields_len, FIELD_STRIDE)
+    cx.fields = buf_grow_i64(cx.fields, cx.fields_len, cx.fields_cap, FIELD_STRIDE)
+    cx.fields_cap = fcap
+    i64_put(cx.fields, cx.fields_len, name_sid)
+    i64_put(cx.fields, cx.fields_len + 1, fty)
+    i64_put(cx.fields, cx.fields_len + 2, idx)
+    cx.fields_len += FIELD_STRIDE
+}
+
+pub fn struct_push(cx: &mut Compiler, name_sid: i64, fstart: i64, fcnt: i64, is_packed: i64)
+    effects [alloc]
+{
+    let scap = grow_cap_i64(cx.structs_cap, cx.structs_len, STRUCT_STRIDE)
+    cx.structs = buf_grow_i64(cx.structs, cx.structs_len, cx.structs_cap, STRUCT_STRIDE)
+    cx.structs_cap = scap
+    i64_put(cx.structs, cx.structs_len, name_sid)
+    i64_put(cx.structs, cx.structs_len + 1, fstart)
+    i64_put(cx.structs, cx.structs_len + 2, fcnt)
+    i64_put(cx.structs, cx.structs_len + 3, is_packed)
+    cx.structs_len += STRUCT_STRIDE
+}
+
+pub fn enum_var_push(cx: &mut Compiler, name_sid: i64, val: i64)
+    effects [alloc]
+{
+    let vcap = grow_cap_i64(cx.enum_vars_cap, cx.enum_vars_len, VAR_STRIDE)
+    cx.enum_vars = buf_grow_i64(cx.enum_vars, cx.enum_vars_len, cx.enum_vars_cap, VAR_STRIDE)
+    cx.enum_vars_cap = vcap
+    i64_put(cx.enum_vars, cx.enum_vars_len, name_sid)
+    i64_put(cx.enum_vars, cx.enum_vars_len + 1, val)
+    cx.enum_vars_len += VAR_STRIDE
+}
+
+pub fn enum_push(cx: &mut Compiler, name_sid: i64, vstart: i64, vcnt: i64)
+    effects [alloc]
+{
+    let ecap = grow_cap_i64(cx.enums_cap, cx.enums_len, ENUM_STRIDE)
+    cx.enums = buf_grow_i64(cx.enums, cx.enums_len, cx.enums_cap, ENUM_STRIDE)
+    cx.enums_cap = ecap
+    i64_put(cx.enums, cx.enums_len, name_sid)
+    i64_put(cx.enums, cx.enums_len + 1, vstart)
+    i64_put(cx.enums, cx.enums_len + 2, vcnt)
+    cx.enums_len += ENUM_STRIDE
+}
+
+pub fn const_push(cx: &mut Compiler, name_sid: i64, ty: i64, val: i64, is_neg: i64)
+    effects [alloc]
+{
+    let ccap = grow_cap_i64(cx.consts_cap, cx.consts_len, CONST_STRIDE)
+    cx.consts = buf_grow_i64(cx.consts, cx.consts_len, cx.consts_cap, CONST_STRIDE)
+    cx.consts_cap = ccap
+    i64_put(cx.consts, cx.consts_len, name_sid)
+    i64_put(cx.consts, cx.consts_len + 1, ty)
+    i64_put(cx.consts, cx.consts_len + 2, val)
+    i64_put(cx.consts, cx.consts_len + 3, is_neg)
+    cx.consts_len += CONST_STRIDE
+}
+
+pub fn static_push(cx: &mut Compiler, name_sid: i64, ty: i64, is_mut: i64, is_zero: i64)
+    effects [alloc]
+{
+    let scap = grow_cap_i64(cx.statics_cap, cx.statics_len, STATIC_STRIDE)
+    cx.statics = buf_grow_i64(cx.statics, cx.statics_len, cx.statics_cap, STATIC_STRIDE)
+    cx.statics_cap = scap
+    i64_put(cx.statics, cx.statics_len, name_sid)
+    i64_put(cx.statics, cx.statics_len + 1, ty)
+    i64_put(cx.statics, cx.statics_len + 2, is_mut)
+    i64_put(cx.statics, cx.statics_len + 3, is_zero)
+    cx.statics_len += STATIC_STRIDE
+}
+
+pub fn param_push(cx: &mut Compiler, name_sid: i64, ty: i64, is_mut: i64)
+    effects [alloc]
+{
+    let pcap = grow_cap_i64(cx.params_cap, cx.params_len, PARAM_STRIDE)
+    cx.params = buf_grow_i64(cx.params, cx.params_len, cx.params_cap, PARAM_STRIDE)
+    cx.params_cap = pcap
+    i64_put(cx.params, cx.params_len, name_sid)
+    i64_put(cx.params, cx.params_len + 1, ty)
+    i64_put(cx.params, cx.params_len + 2, is_mut)
+    cx.params_len += PARAM_STRIDE
+}
+
+pub fn fn_push(
+    cx: &mut Compiler,
+    name_sid: i64, pstart: i64, pcnt: i64, ret_ty: i64,
+    eff_mask: i64, is_pure: i64, is_extern: i64, is_no_mangle: i64,
+    body_nd: i64, ln: i64, cl: i64, is_impl: i64,
+    pre_expr: i64, post_expr: i64, post_res_sid: i64, is_pub: i64, mod_sid: i64
+)
+    effects [alloc]
+{
+    let fcap = grow_cap_i64(cx.fns_cap, cx.fns_len, FN_STRIDE)
+    cx.fns = buf_grow_i64(cx.fns, cx.fns_len, cx.fns_cap, FN_STRIDE)
+    cx.fns_cap = fcap
+    i64_put(cx.fns, cx.fns_len, name_sid)
+    i64_put(cx.fns, cx.fns_len + 1, pstart)
+    i64_put(cx.fns, cx.fns_len + 2, pcnt)
+    i64_put(cx.fns, cx.fns_len + 3, ret_ty)
+    i64_put(cx.fns, cx.fns_len + 4, eff_mask)
+    i64_put(cx.fns, cx.fns_len + 5, is_pure)
+    i64_put(cx.fns, cx.fns_len + 6, is_extern)
+    i64_put(cx.fns, cx.fns_len + 7, is_no_mangle)
+    i64_put(cx.fns, cx.fns_len + 8, body_nd)
+    i64_put(cx.fns, cx.fns_len + 9, ln)
+    i64_put(cx.fns, cx.fns_len + 10, cl)
+    i64_put(cx.fns, cx.fns_len + 11, is_impl)
+    i64_put(cx.fns, cx.fns_len + 12, pre_expr)
+    i64_put(cx.fns, cx.fns_len + 13, post_expr)
+    i64_put(cx.fns, cx.fns_len + 14, post_res_sid)
+    i64_put(cx.fns, cx.fns_len + 15, is_pub)
+    i64_put(cx.fns, cx.fns_len + 16, mod_sid)
+    cx.fns_len += FN_STRIDE
 }
 
 pub fn cstr_eq(a: ptr, b: ptr) -> bool
@@ -512,11 +772,11 @@ pub fn cx_new() -> Compiler
         params: u64_to_ptr(0), params_len: 0, params_cap: 0,
         locals: u64_to_ptr(0), locals_len: 0, locals_cap: 0,
         scope_marks: u64_to_ptr(0), scope_len: 0, scope_cap: 0,
-        cur_fn_idx: -1, cur_unsafe_depth: 0, cur_ret_ty: TY_VOID,
+        cur_fn_idx: -1, cur_mod_sid: 0, cur_unsafe_depth: 0, cur_ret_ty: TY_VOID,
         cur_eff_mask: 0, cur_is_pure: 0,
         err_count: 0, warn_count: 0,
         mode: MODE_MANAGED, check_ub: 0, release: 0,
-        target_sid: 0, linker_sid: 0, raw_bin_sid: 0, out_sid: 0,
+        target_sid: 0, target_cpu_sid: 0, linker_sid: 0, raw_bin_sid: 0, out_sid: 0,
         ir_hdr: u64_to_ptr(0), ir_hdr_len: 0, ir_hdr_cap: 0,
         ir_body: u64_to_ptr(0), ir_body_len: 0, ir_body_cap: 0,
         ir_fn: u64_to_ptr(0), ir_fn_len: 0, ir_fn_cap: 0,
@@ -533,7 +793,7 @@ pub fn cx_new() -> Compiler
         uses_calloc: 0, uses_free: 0, uses_memcpy: 0, uses_memcmp: 0,
         uses_strlen: 0, uses_exit: 0, uses_puts: 0, uses_printf: 0,
         uses_fflush: 0, uses_sadd_ovf: 0, uses_ssub_ovf: 0, uses_smul_ovf: 0,
-        uses_str_eq: 0, has_kernel_main: 0
+        uses_str_eq: 0, uses_contract_e0601: 0, uses_contract_e0602: 0, has_kernel_main: 0
     }
     cx.target_sid = pool_add_cstr(&mut cx, "x86_64-pc-windows-msvc")
     return cx

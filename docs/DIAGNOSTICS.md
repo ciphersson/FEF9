@@ -1,4 +1,4 @@
-# FEF9 Diagnostic & Lint Code Reference (`v1.1.0`)
+# FEF9 Diagnostic & Lint Code Reference (`v1.2.0`)
 
 Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity, message, and exact `file:line:col` span (where applicable). Every code below is verified by `tests/conformance/` and `conformance_suite_spec_1_0_stage0_and_stage2`.
 

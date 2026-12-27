@@ -5,10 +5,37 @@ module compiler::selfhost
 // Enforces E0401 (no manual lifetimes), E0402 (alias conflict), E0403 (UAM).
 // ============================================================================
 
+pub fn bc_is_local_root(cx: &Compiler, id: i64) -> bool
+    effects [no_alloc]
+{
+    if id < 0 { return false }
+    let k = nd_get(cx, id, 0)
+    if k == NK_IDENT {
+        return find_local(cx, nd_get(cx, id, 3)) >= 0
+    }
+    if k == NK_FIELD || k == NK_INDEX {
+        return bc_is_local_root(cx, nd_get(cx, id, 3))
+    }
+    return false
+}
+
+pub fn bc_is_ref_to_local(cx: &Compiler, id: i64) -> bool
+    effects [no_alloc]
+{
+    if id < 0 { return false }
+    if nd_get(cx, id, 0) == NK_UNARY {
+        let op = nd_get(cx, id, 3)
+        if op == TK_AMP || op == TK_MUT {
+            return bc_is_local_root(cx, nd_get(cx, id, 4))
+        }
+    }
+    return false
+}
+
 pub fn bc_check_call_borrows(cx: &mut Compiler, args_start: i64, args_count: i64, ln: i64, cl: i64)
     effects [io]
 {
-    // Detect overlapping `&mut x` with `&x` or `&mut x` in the same call
+    // Detect overlapping `&mut x` with `&x` or `&mut x` (E0402) and dynamic index aliasing (E0406)
     let mut i: i64 = 0
     while i < args_count {
         let ai = kid_get(cx, args_start + i)
@@ -35,6 +62,40 @@ pub fn bc_check_call_borrows(cx: &mut Compiler, args_start: i64, args_count: i64
                     j += 1
                 }
             }
+            if op_i == TK_MUT && nd_get(cx, in_i, 0) == NK_INDEX {
+                let base_i = nd_get(cx, in_i, 3)
+                let idx_i = nd_get(cx, in_i, 4)
+                if nd_get(cx, base_i, 0) == NK_IDENT {
+                    let arr_sid = nd_get(cx, base_i, 3)
+                    let mut j: i64 = 0
+                    while j < args_count {
+                        if j != i {
+                            let aj = kid_get(cx, args_start + j)
+                            if nd_get(cx, aj, 0) == NK_UNARY {
+                                let op_j = nd_get(cx, aj, 3)
+                                let in_j = nd_get(cx, aj, 4)
+                                if (op_j == TK_AMP || op_j == TK_MUT) && nd_get(cx, in_j, 0) == NK_INDEX {
+                                    let base_j = nd_get(cx, in_j, 3)
+                                    let idx_j = nd_get(cx, in_j, 4)
+                                    if nd_get(cx, base_j, 0) == NK_IDENT && nd_get(cx, base_j, 3) == arr_sid {
+                                        let mut distinct_lit = false
+                                        if nd_get(cx, idx_i, 0) == NK_INT && nd_get(cx, idx_j, 0) == NK_INT {
+                                            if nd_get(cx, idx_i, 3) != nd_get(cx, idx_j, 3) {
+                                                distinct_lit = true
+                                            }
+                                        }
+                                        if !distinct_lit {
+                                            emit_err_name(cx, "E0406", ln, cl, "Dynamic index aliasing conflict on", arr_sid)
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
         }
         i += 1
     }
@@ -54,8 +115,13 @@ pub fn bc_expr(cx: &mut Compiler, id: i64)
 
     if kind == NK_IDENT {
         let li = find_local(cx, a)
-        if li >= 0 && local_get(cx, li, 4) != 0 {
-            emit_err_name(cx, "E0403", ln, cl, "Use of moved value", a)
+        if li >= 0 {
+            let mv = local_get(cx, li, 4)
+            if mv == 2 {
+                emit_err_name(cx, "E0407", ln, cl, "Use of conditionally moved value", a)
+            } else if mv != 0 {
+                emit_err_name(cx, "E0403", ln, cl, "Use of moved value", a)
+            }
         }
         return
     }
@@ -158,17 +224,63 @@ pub fn bc_stmt(cx: &mut Compiler, id: i64)
     }
     if kind == NK_ASSIGN {
         bc_expr(cx, b)
-        // Reassigning a moved variable restores it
+        // E0405: forbid storing reference to local stack variable in `static` global
         if nd_get(cx, a, 0) == NK_IDENT {
-            let li = find_local(cx, nd_get(cx, a, 3))
+            let lhs_sid = nd_get(cx, a, 3)
+            if find_static(cx, lhs_sid) >= 0 && bc_is_ref_to_local(cx, b) {
+                emit_err_name(cx, "E0405", nd_get(cx, id, 1), nd_get(cx, id, 2), "Cannot store reference to local variable in static", lhs_sid)
+            }
+            // Reassigning a moved variable restores it
+            let li = find_local(cx, lhs_sid)
             if li >= 0 { local_set(cx, li, 4, 0) }
         }
         return
     }
     if kind == NK_IF {
         bc_expr(cx, a)
+        let nloc = cx.locals_len / LOCAL_STRIDE
+        if nloc <= 0 {
+            bc_stmt(cx, b)
+            if c >= 0 { bc_stmt(cx, c) }
+            return
+        }
+        let saved = alloc_bytes(nloc * 8)
+        let then_st = alloc_bytes(nloc * 8)
+        let mut li: i64 = 0
+        while li < nloc {
+            i64_put(saved, li, local_get(cx, li, 4))
+            li += 1
+        }
         bc_stmt(cx, b)
-        if c >= 0 { bc_stmt(cx, c) }
+        li = 0
+        while li < nloc {
+            i64_put(then_st, li, local_get(cx, li, 4))
+            local_set(cx, li, 4, i64_at(saved, li))
+            li += 1
+        }
+        if c >= 0 {
+            bc_stmt(cx, c)
+        }
+        li = 0
+        while li < nloc {
+            let bval = i64_at(saved, li)
+            let tval = i64_at(then_st, li)
+            let eval = local_get(cx, li, 4)
+            if bval == 0 {
+                if (tval != 0 && eval == 0) || (tval == 0 && eval != 0) {
+                    local_set(cx, li, 4, 2)
+                } else if tval != 0 && eval != 0 {
+                    if tval == 2 || eval == 2 {
+                        local_set(cx, li, 4, 2)
+                    } else {
+                        local_set(cx, li, 4, 1)
+                    }
+                }
+            }
+            li += 1
+        }
+        free_bytes(then_st)
+        free_bytes(saved)
         return
     }
     if kind == NK_WHILE {
@@ -190,7 +302,12 @@ pub fn bc_stmt(cx: &mut Compiler, id: i64)
         return
     }
     if kind == NK_RETURN {
-        if a >= 0 { bc_expr(cx, a) }
+        if a >= 0 {
+            if bc_is_ref_to_local(cx, a) {
+                emit_err(cx, "E0404", nd_get(cx, id, 1), nd_get(cx, id, 2), "Cannot return reference to local variable")
+            }
+            bc_expr(cx, a)
+        }
         return
     }
     if kind == NK_EXPR_STMT {

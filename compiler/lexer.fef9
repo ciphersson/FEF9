@@ -77,7 +77,7 @@ pub fn lx_keyword_kind(src: ptr, start: i64, slen: i64) -> i64
 }
 
 pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
-    effects [alloc]
+    effects [alloc, io]
 {
     cx.toks_len = 0
     cx.tok_pos = 0
@@ -86,8 +86,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
     let mut col: i64 = 1
 
     while pos < len {
-        let mut b: u8 = 0
-        unsafe { b = ptr_read_u8(src, pos) }
+        let b = u8_at(src, pos)
 
         if b == 32 || b == 9 || b == 13 {
             pos += 1
@@ -103,31 +102,26 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
         }
         // Comments
         if b == 47 && pos + 1 < len {
-            let mut nxt: u8 = 0
-            unsafe { nxt = ptr_read_u8(src, pos + 1) }
+            let nxt = u8_at(src, pos + 1)
             if nxt == 47 {
                 pos += 2
                 col += 2
                 while pos < len {
-                    let mut c: u8 = 0
-                    unsafe { c = ptr_read_u8(src, pos) }
-                    if c == 10 { break }
+                    if u8_at(src, pos) == 10 { break }
                     pos += 1
                     col += 1
                 }
                 continue
             }
             if nxt == 42 {
+                let csl = line
+                let csc = col
                 pos += 2
                 col += 2
                 let mut depth: i64 = 1
                 while pos < len && depth > 0 {
-                    let mut c: u8 = 0
-                    let mut c2: u8 = 0
-                    unsafe {
-                        c = ptr_read_u8(src, pos)
-                        if pos + 1 < len { c2 = ptr_read_u8(src, pos + 1) }
-                    }
+                    let c = u8_at(src, pos)
+                    let c2 = u8_at_checked(src, len, pos + 1)
                     if c == 47 && c2 == 42 {
                         depth += 1
                         pos += 2
@@ -145,6 +139,9 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                         col += 1
                     }
                 }
+                if depth > 0 {
+                    emit_err(cx, "E0102", csl, csc, "Unterminated block comment")
+                }
                 continue
             }
         }
@@ -158,8 +155,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
             let mut tmp = alloc_bytes(tmp_cap)
             let mut tmp_len: i64 = 0
             while pos < len {
-                let mut c: u8 = 0
-                unsafe { c = ptr_read_u8(src, pos) }
+                let c = u8_at(src, pos)
                 if c == 34 {
                     pos += 1
                     col += 1
@@ -167,8 +163,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                 }
                 let mut out_b: u8 = c
                 if c == 92 && pos + 1 < len {
-                    let mut esc: u8 = 0
-                    unsafe { esc = ptr_read_u8(src, pos + 1) }
+                    let esc = u8_at(src, pos + 1)
                     pos += 2
                     col += 2
                     if esc == 110 { out_b = 10 }
@@ -184,16 +179,11 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                     pos += 1
                 }
                 if tmp_len + 2 > tmp_cap {
-                    let ncap = tmp_cap * 2
-                    let nt = alloc_bytes(ncap)
-                    unsafe {
-                        memcpy_bytes(nt, tmp, tmp_len)
-                        free_bytes(tmp)
-                    }
-                    tmp = nt
+                    let ncap = grow_cap_bytes(tmp_cap, tmp_len, 2)
+                    tmp = buf_grow_bytes(tmp, tmp_len, tmp_cap, 2)
                     tmp_cap = ncap
                 }
-                unsafe { ptr_write_u8(tmp, tmp_len, out_b) }
+                u8_put(tmp, tmp_len, out_b)
                 tmp_len += 1
             }
             let sid = pool_add_slice(cx, tmp, 0, tmp_len)
@@ -205,14 +195,9 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
         if b == 39 {
             let sl = line
             let sc = col
-            let mut c1: u8 = 0
-            let mut c2: u8 = 0
-            let mut c3: u8 = 0
-            unsafe {
-                if pos + 1 < len { c1 = ptr_read_u8(src, pos + 1) }
-                if pos + 2 < len { c2 = ptr_read_u8(src, pos + 2) }
-                if pos + 3 < len { c3 = ptr_read_u8(src, pos + 3) }
-            }
+            let c1 = u8_at_checked(src, len, pos + 1)
+            let c2 = u8_at_checked(src, len, pos + 2)
+            let c3 = u8_at_checked(src, len, pos + 3)
             if c1 == 92 && c3 == 39 {
                 let mut chv: i64 = c2 as i64
                 if c2 == 110 { chv = 10 }
@@ -233,23 +218,32 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                 continue
             }
             if lx_is_alpha(c1) {
-                let start = pos + 1
-                pos += 1
-                col += 1
-                while pos < len {
-                    let mut cc: u8 = 0
-                    unsafe { cc = ptr_read_u8(src, pos) }
-                    if lx_is_alnum(cc) { pos += 1; col += 1 } else { break }
+                let mut prev_k: i64 = -1
+                if cx.toks_len > 0 {
+                    prev_k = tok_kind_at(cx, (cx.toks_len / TOK_STRIDE) - 1)
                 }
-                let sid = pool_add_slice(cx, src, start, pos - start)
-                tok_push(cx, TK_LIFETIME, sid, sl, sc, 0)
-                if cx.has_lifetime_err == 0 {
-                    cx.has_lifetime_err = 1
-                    cx.lifetime_line = sl
-                    cx.lifetime_col = sc
+                if prev_k == TK_LT || prev_k == TK_COMMA || prev_k == TK_AMP {
+                    let start = pos + 1
+                    pos += 1
+                    col += 1
+                    while pos < len {
+                        if lx_is_alnum(u8_at(src, pos)) { pos += 1; col += 1 } else { break }
+                    }
+                    let sid = pool_add_slice(cx, src, start, pos - start)
+                    tok_push(cx, TK_LIFETIME, sid, sl, sc, 0)
+                    if cx.has_lifetime_err == 0 {
+                        cx.has_lifetime_err = 1
+                        cx.lifetime_line = sl
+                        cx.lifetime_col = sc
+                    }
+                    continue
                 }
+                emit_err(cx, "E0103", sl, sc, "Unterminated character literal")
+                pos += 2
+                col += 2
                 continue
             }
+            emit_err(cx, "E0103", sl, sc, "Unterminated character literal")
             pos += 1
             col += 1
             continue
@@ -259,15 +253,13 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
             let sl = line
             let sc = col
             let start = pos
-            let mut nxt: u8 = 0
-            if pos + 1 < len { unsafe { nxt = ptr_read_u8(src, pos + 1) } }
+            let nxt = u8_at_checked(src, len, pos + 1)
             if b == 48 && (nxt == 120 || nxt == 88) {
                 pos += 2
                 col += 2
                 let mut val: u64 = 0
                 while pos < len {
-                    let mut c: u8 = 0
-                    unsafe { c = ptr_read_u8(src, pos) }
+                    let c = u8_at(src, pos)
                     if lx_is_hex(c) {
                         val = (val << 4) | (lx_hex_val(c) as u64)
                         pos += 1
@@ -287,8 +279,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                 col += 2
                 let mut val: u64 = 0
                 while pos < len {
-                    let mut c: u8 = 0
-                    unsafe { c = ptr_read_u8(src, pos) }
+                    let c = u8_at(src, pos)
                     if c == 48 || c == 49 {
                         val = (val << 1) | ((c - 48) as u64)
                         pos += 1
@@ -306,8 +297,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
             let mut is_float = false
             let mut val: u64 = 0
             while pos < len {
-                let mut c: u8 = 0
-                unsafe { c = ptr_read_u8(src, pos) }
+                let c = u8_at(src, pos)
                 if lx_is_digit(c) {
                     val = val * 10 + ((c - 48) as u64)
                     pos += 1
@@ -320,19 +310,14 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
                 }
             }
             if pos + 1 < len {
-                let mut dot: u8 = 0
-                let mut after: u8 = 0
-                unsafe {
-                    dot = ptr_read_u8(src, pos)
-                    after = ptr_read_u8(src, pos + 1)
-                }
+                let dot = u8_at(src, pos)
+                let after = u8_at(src, pos + 1)
                 if dot == 46 && lx_is_digit(after) {
                     is_float = true
                     pos += 1
                     col += 1
                     while pos < len {
-                        let mut c: u8 = 0
-                        unsafe { c = ptr_read_u8(src, pos) }
+                        let c = u8_at(src, pos)
                         if lx_is_digit(c) || c == 95 { pos += 1; col += 1 } else { break }
                     }
                 }
@@ -351,9 +336,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
             let sc = col
             let start = pos
             while pos < len {
-                let mut c: u8 = 0
-                unsafe { c = ptr_read_u8(src, pos) }
-                if lx_is_alnum(c) { pos += 1; col += 1 } else { break }
+                if lx_is_alnum(u8_at(src, pos)) { pos += 1; col += 1 } else { break }
             }
             let slen = pos - start
             let kk = lx_keyword_kind(src, start, slen)
@@ -368,12 +351,8 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
         // Operators & punctuation
         let sl = line
         let sc = col
-        let mut n1: u8 = 0
-        let mut n2: u8 = 0
-        unsafe {
-            if pos + 1 < len { n1 = ptr_read_u8(src, pos + 1) }
-            if pos + 2 < len { n2 = ptr_read_u8(src, pos + 2) }
-        }
+        let n1 = u8_at_checked(src, len, pos + 1)
+        let n2 = u8_at_checked(src, len, pos + 2)
         if b == 46 && n1 == 46 && n2 == 61 { tok_push(cx, TK_DOTDOTEQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
         if b == 60 && n1 == 60 && n2 == 61 { tok_push(cx, TK_SHLEQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
         if b == 62 && n1 == 62 && n2 == 61 { tok_push(cx, TK_SHREQ, 0, sl, sc, 0); pos += 3; col += 3; continue }
@@ -423,6 +402,7 @@ pub fn lex_buffer(cx: &mut Compiler, src: ptr, len: i64)
         else if b == 61 { tok_push(cx, TK_EQ, 0, sl, sc, 0) }
         else if b == 60 { tok_push(cx, TK_LT, 0, sl, sc, 0) }
         else if b == 62 { tok_push(cx, TK_GT, 0, sl, sc, 0) }
+        else { emit_err(cx, "E0101", sl, sc, "Unexpected character") }
         pos += 1
         col += 1
     }

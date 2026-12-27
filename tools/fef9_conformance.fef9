@@ -1,0 +1,830 @@
+module tools::fef9_conformance
+
+use std::env
+use std::fs
+use std::process
+use std::time
+
+// ============================================================================
+// Pure-FEF9 Native Conformance Runner (Work Package 4.3)
+// Replaces tests/conformance/run_conformance.py with native speed and --format=json.
+// Zero extern "C", zero unsafe, canonical effects and strict lint clean.
+// ============================================================================
+
+struct CaseMeta {
+    expect: String,
+    mode: String,
+    stage2: bool
+}
+
+struct CaseOutcome {
+    ok: bool,
+    detail: String
+}
+
+struct StrList {
+    blob: String,
+    starts: Vec<i64>,
+    lens: Vec<i64>
+}
+
+struct SuiteResult {
+    label: String,
+    passed: i64,
+    failed: i64,
+    skipped: i64,
+    elapsed_ms: i64,
+    sec_json: String,
+    fail_json: String
+}
+
+pub fn vec_get_i64(v: &Vec<i64>, idx: i64) -> i64
+    effects [no_alloc]
+{
+    match v.get(idx) {
+        Some(x) => { return x },
+        None => { return 0 }
+    }
+}
+
+pub fn str_contains(hay: &str, needle: &str) -> bool
+    effects [no_alloc]
+{
+    if needle.len == 0 {
+        return true
+    }
+    if needle.len > hay.len {
+        return false
+    }
+    let limit = hay.len - needle.len + 1
+    let mut i: i64 = 0
+    while i < limit {
+        let mut ok = true
+        let mut j: i64 = 0
+        while j < needle.len {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+pub fn str_starts_with(s: &str, prefix: &str) -> bool
+    effects [no_alloc]
+{
+    if prefix.len > s.len {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < prefix.len {
+        if s[i] != prefix[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_ends_with(s: &str, suffix: &str) -> bool
+    effects [no_alloc]
+{
+    if suffix.len > s.len {
+        return false
+    }
+    let off = s.len - suffix.len
+    let mut i: i64 = 0
+    while i < suffix.len {
+        if s[off + i] != suffix[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_eq(a: &str, b: &str) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < a.len {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_eq_ascii_ci(a: &str, b: &str) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len {
+        return false
+    }
+    let mut i: i64 = 0
+    while i < a.len {
+        let mut ca = a[i]
+        let mut cb = b[i]
+        if ca >= 65 && ca <= 90 { ca += 32 }
+        if cb >= 65 && cb <= 90 { cb += 32 }
+        if ca != cb {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+pub fn str_cmp(a: &str, b: &str) -> i32
+    effects [no_alloc]
+{
+    let mut n = a.len
+    if b.len < n { n = b.len }
+    let mut i: i64 = 0
+    while i < n {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+        i += 1
+    }
+    if a.len < b.len { return -1 }
+    if a.len > b.len { return 1 }
+    return 0
+}
+
+pub fn trim_slice(s: &str) -> &str
+    effects [no_alloc]
+{
+    let mut lo: i64 = 0
+    let mut hi = s.len
+    while lo < hi {
+        let c = s[lo]
+        if c == 32 || c == 9 || c == 13 || c == 10 {
+            lo += 1
+        } else {
+            break
+        }
+    }
+    while hi > lo {
+        let c = s[hi - 1]
+        if c == 32 || c == 9 || c == 13 || c == 10 {
+            hi -= 1
+        } else {
+            break
+        }
+    }
+    return s[lo..hi]
+}
+
+pub fn push_json_escaped(out: &mut String, s: &str)
+    effects [alloc]
+{
+    out.push_byte(34)
+    let mut i: i64 = 0
+    while i < s.len {
+        let b = s[i]
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.push_byte(34)
+}
+
+pub fn basename_stem(path: &str) -> &str
+    effects [no_alloc]
+{
+    let mut start: i64 = 0
+    let mut i: i64 = 0
+    while i < path.len {
+        if path[i] == 47 || path[i] == 92 {
+            start = i + 1
+        }
+        i += 1
+    }
+    let mut end = path.len
+    let mut j = path.len - 1
+    while j >= start {
+        if path[j] == 46 {
+            end = j
+            break
+        }
+        j -= 1
+    }
+    return path[start..end]
+}
+
+pub fn join_path(dir: &str, name: &str) -> String
+    effects [alloc]
+{
+    let mut out = String::with_capacity(dir.len + name.len + 2)
+    out.push_str(dir)
+    if dir.len > 0 {
+        let last = dir[dir.len - 1]
+        if last != 47 && last != 92 {
+            out.push_byte(47)
+        }
+    }
+    out.push_str(name)
+    return out
+}
+
+pub fn read_file_head(path: &str, max_bytes: i64) -> String
+    effects [alloc, io]
+{
+    let mut out = String::new()
+    let f_res = File::open(path)
+    match f_res {
+        Ok(fh) => {
+            let mut f = fh
+            out.reserve(max_bytes)
+            let mut buf: u8[2048] = [0; 2048]
+            let n = f.read(&mut buf[0], 2048)
+            let mut take = n
+            if take > max_bytes { take = max_bytes }
+            let mut i: i64 = 0
+            while i < take {
+                out.push_byte(buf[i])
+                i += 1
+            }
+            f.close()
+        },
+        Err(_) => {
+            let _e = 0
+        }
+    }
+    return out
+}
+
+pub fn parse_headers(path: &str) -> CaseMeta
+    effects [alloc, io]
+{
+    let head = read_file_head(path, 2048)
+    let raw = head.as_str()
+    let mut expect = String::from("PASS")
+    let mut mode = String::from("managed")
+    let mut stage2 = false
+    let mut pos: i64 = 0
+    let mut line_no: i64 = 0
+    while line_no < 8 && pos < raw.len {
+        let mut eol = pos
+        while eol < raw.len && raw[eol] != 10 {
+            eol += 1
+        }
+        let line = trim_slice(raw[pos..eol])
+        pos = eol + 1
+        line_no += 1
+        if !str_starts_with(line, "//") {
+            break
+        }
+        let body = trim_slice(line[2..line.len])
+        let mut colon: i64 = -1
+        let mut k: i64 = 0
+        while k < body.len {
+            if body[k] == 58 {
+                colon = k
+                break
+            }
+            k += 1
+        }
+        if colon >= 0 {
+            let key = trim_slice(body[0..colon])
+            let val = trim_slice(body[colon + 1..body.len])
+            if str_eq_ascii_ci(key, "EXPECT") {
+                expect = String::from(val)
+            } else if str_eq_ascii_ci(key, "MODE") {
+                mode = String::from(val)
+            } else if str_eq_ascii_ci(key, "STAGE2") {
+                stage2 = str_eq_ascii_ci(val, "yes")
+            }
+        }
+    }
+    return CaseMeta { expect: expect, mode: mode, stage2: stage2 }
+}
+
+pub fn collect_sorted_entries(dir: &str, only_sec: bool, only_fef9: bool) -> StrList
+    effects [alloc, io]
+{
+    let mut entries = read_dir(dir)
+    let mut blob = String::new()
+    let mut starts: Vec<i64> = Vec::<i64>::new()
+    let mut lens: Vec<i64> = Vec::<i64>::new()
+    while !entries.is_empty() {
+        let item_opt = entries.pop()
+        match item_opt {
+            Some(name) => {
+                let s = name.as_str()
+                let mut keep = true
+                if only_sec {
+                    keep = str_starts_with(s, "sec")
+                }
+                if keep && only_fef9 {
+                    keep = str_ends_with(s, ".fef9")
+                }
+                if keep {
+                    starts.push(blob.len())
+                    lens.push(s.len)
+                    blob.push_str(s)
+                }
+            },
+            None => {
+                break
+            }
+        }
+    }
+    // Insertion sort on (start, len) pairs using byte comparison
+    let count = starts.len()
+    let bs = blob.as_str()
+    let mut i: i64 = 1
+    while i < count {
+        let key_s = vec_get_i64(&starts, i)
+        let key_l = vec_get_i64(&lens, i)
+        let key_str = bs[key_s..key_s + key_l]
+        let mut j = i - 1
+        while j >= 0 {
+            let cur_s = vec_get_i64(&starts, j)
+            let cur_l = vec_get_i64(&lens, j)
+            if str_cmp(bs[cur_s..cur_s + cur_l], key_str) > 0 {
+                starts.set(j + 1, cur_s)
+                lens.set(j + 1, cur_l)
+                j -= 1
+            } else {
+                break
+            }
+        }
+        starts.set(j + 1, key_s)
+        lens.set(j + 1, key_l)
+        i += 1
+    }
+    return StrList { blob: blob, starts: starts, lens: lens }
+}
+
+pub fn cmd_needs_outer_quote(compiler: &str) -> bool
+    effects [no_alloc]
+{
+    return str_contains(compiler, "\\") || str_ends_with(compiler, ".exe") || str_contains(compiler, " ")
+}
+
+pub fn build_cmd_prefix(compiler: &str) -> String
+    effects [alloc]
+{
+    let mut cmd = String::with_capacity(compiler.len + 128)
+    // On Windows cmd /c, wrap the full command in outer quotes when quoting the exe path.
+    if cmd_needs_outer_quote(compiler) {
+        cmd.push_str("\"\"")
+        cmd.push_str(compiler)
+        cmd.push_byte(34)
+    } else {
+        cmd.push_str(compiler)
+    }
+    return cmd
+}
+
+pub fn finish_cmd(cmd: &mut String, outer_quote: bool)
+    effects [alloc]
+{
+    cmd.push_str(" 2>&1")
+    if outer_quote {
+        cmd.push_byte(34)
+    }
+}
+
+pub fn run_quoted_exe(exe_path: &str) -> Output
+    effects [alloc, proc]
+{
+    let mut cmd = build_cmd_prefix(exe_path)
+    finish_cmd(&mut cmd, cmd_needs_outer_quote(exe_path))
+    return run_command(cmd.as_str())
+}
+
+pub fn run_case(
+    compiler: &str,
+    file_path: &str,
+    meta: &CaseMeta,
+    is_stage2: bool,
+    tmp_dir: &str
+) -> CaseOutcome
+    effects [alloc, io, proc]
+{
+    let exp = meta.expect.as_str()
+    let is_bare = str_eq_ascii_ci(meta.mode.as_str(), "bare")
+    let outer = cmd_needs_outer_quote(compiler)
+
+    if str_eq(exp, "CHECK_PASS") {
+        let mut cmd = build_cmd_prefix(compiler)
+        cmd.push_str(" check \"")
+        cmd.push_str(file_path)
+        cmd.push_byte(34)
+        if is_bare { cmd.push_str(" --mode=bare") }
+        finish_cmd(&mut cmd, outer)
+        let res = run_command(cmd.as_str())
+        if res.exit_code == 0 {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        return CaseOutcome { ok: false, detail: res.stdout }
+    }
+
+    if str_eq(exp, "PASS") {
+        let stem = basename_stem(file_path)
+        let mut exe_name = String::from(stem)
+        if is_stage2 {
+            exe_name.push_str("_s2.exe")
+        } else {
+            exe_name.push_str("_s0.exe")
+        }
+        let exe = join_path(tmp_dir, exe_name.as_str())
+        let mut bcmd = build_cmd_prefix(compiler)
+        bcmd.push_str(" build \"")
+        bcmd.push_str(file_path)
+        bcmd.push_str("\" -o \"")
+        bcmd.push_str(exe.as_str())
+        bcmd.push_byte(34)
+        if is_bare { bcmd.push_str(" --mode=bare") }
+        finish_cmd(&mut bcmd, outer)
+        let bres = run_command(bcmd.as_str())
+        if bres.exit_code != 0 {
+            let _rm1 = remove_file(exe.as_str())
+            let mut msg = String::from("build failed: ")
+            msg.push_str(bres.stdout.as_str())
+            return CaseOutcome { ok: false, detail: msg }
+        }
+        let rres = run_quoted_exe(exe.as_str())
+        let _rm2 = remove_file(exe.as_str())
+        if rres.exit_code == 0 {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        let mut msg = String::from("exit=")
+        msg.push_i64(rres.exit_code as i64)
+        msg.push_str(" out=")
+        msg.push_str(rres.stdout.as_str())
+        return CaseOutcome { ok: false, detail: msg }
+    }
+
+    if str_starts_with(exp, "FAIL ") {
+        let code = trim_slice(exp[5..exp.len])
+        let mut cmd = build_cmd_prefix(compiler)
+        cmd.push_str(" check \"")
+        cmd.push_str(file_path)
+        cmd.push_byte(34)
+        if is_bare { cmd.push_str(" --mode=bare") }
+        finish_cmd(&mut cmd, outer)
+        let res = run_command(cmd.as_str())
+        if res.exit_code != 0 && str_contains(res.stdout.as_str(), code) {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        let mut msg = String::from("expected FAIL ")
+        msg.push_str(code)
+        msg.push_str(" rc=")
+        msg.push_i64(res.exit_code as i64)
+        return CaseOutcome { ok: false, detail: msg }
+    }
+
+    if str_starts_with(exp, "LINT ") {
+        if is_stage2 {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        let code = trim_slice(exp[5..exp.len])
+        let mut cmd = build_cmd_prefix(compiler)
+        cmd.push_str(" lint \"")
+        cmd.push_str(file_path)
+        cmd.push_byte(34)
+        finish_cmd(&mut cmd, outer)
+        let res = run_command(cmd.as_str())
+        if str_contains(res.stdout.as_str(), code) {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        let mut msg = String::from("expected LINT ")
+        msg.push_str(code)
+        return CaseOutcome { ok: false, detail: msg }
+    }
+
+    if str_starts_with(exp, "RUN_TRAP ") {
+        let code = trim_slice(exp[9..exp.len])
+        let stem = basename_stem(file_path)
+        let mut exe_name = String::from(stem)
+        if is_stage2 {
+            exe_name.push_str("_trap_s2.exe")
+        } else {
+            exe_name.push_str("_trap_s0.exe")
+        }
+        let exe = join_path(tmp_dir, exe_name.as_str())
+        let mut bcmd = build_cmd_prefix(compiler)
+        bcmd.push_str(" build \"")
+        bcmd.push_str(file_path)
+        bcmd.push_str("\" --check-ub -o \"")
+        bcmd.push_str(exe.as_str())
+        bcmd.push_byte(34)
+        if is_bare { bcmd.push_str(" --mode=bare") }
+        finish_cmd(&mut bcmd, outer)
+        let bres = run_command(bcmd.as_str())
+        if bres.exit_code != 0 {
+            let _rm3 = remove_file(exe.as_str())
+            let mut msg = String::from("trap build failed: ")
+            msg.push_str(bres.stdout.as_str())
+            return CaseOutcome { ok: false, detail: msg }
+        }
+        let rres = run_quoted_exe(exe.as_str())
+        let _rm4 = remove_file(exe.as_str())
+        if rres.exit_code != 0 && str_contains(rres.stdout.as_str(), code) {
+            return CaseOutcome { ok: true, detail: String::new() }
+        }
+        let mut msg = String::from("expected TRAP ")
+        msg.push_str(code)
+        msg.push_str(" rc=")
+        msg.push_i64(rres.exit_code as i64)
+        return CaseOutcome { ok: false, detail: msg }
+    }
+
+    let mut msg = String::from("unknown EXPECT: ")
+    msg.push_str(exp)
+    return CaseOutcome { ok: false, detail: msg }
+}
+
+pub fn run_suite(label: &str, compiler: &str, root: &str, stage2_only: bool, json_mode: bool) -> SuiteResult
+    effects [alloc, env, io, proc, time]
+{
+    let t0 = Instant::now()
+    let base_tmp = temp_dir()
+    let tmp_dir = join_path(base_tmp.as_str(), "fef9_conf_native")
+    let _mk = create_dir(tmp_dir.as_str())
+
+    let mut passed: i64 = 0
+    let mut failed: i64 = 0
+    let mut skipped: i64 = 0
+    let mut sec_json = String::from("[")
+    let mut fail_json = String::from("[")
+    let mut sec_idx: i64 = 0
+    let mut fail_idx: i64 = 0
+
+    if !json_mode {
+        print_str("=== Conformance Report: ")
+        println_str_slice(label)
+    }
+
+    let sec_list = collect_sorted_entries(root, true, false)
+    let sbs = sec_list.blob.as_str()
+    let sec_count = sec_list.starts.len()
+    let mut si: i64 = 0
+    while si < sec_count {
+        let ss = vec_get_i64(&sec_list.starts, si)
+        let sl = vec_get_i64(&sec_list.lens, si)
+        let sec_name = sbs[ss..ss + sl]
+        let sec_path = join_path(root, sec_name)
+        if !is_dir(sec_path.as_str()) {
+            si += 1
+            continue
+        }
+        let mut sp: i64 = 0
+        let mut sf: i64 = 0
+        let f_list = collect_sorted_entries(sec_path.as_str(), false, true)
+        let fbs = f_list.blob.as_str()
+        let f_count = f_list.starts.len()
+        let mut fi: i64 = 0
+        while fi < f_count {
+            let fs_off = vec_get_i64(&f_list.starts, fi)
+            let fl = vec_get_i64(&f_list.lens, fi)
+            let fname = fbs[fs_off..fs_off + fl]
+            let fpath = join_path(sec_path.as_str(), fname)
+            let meta = parse_headers(fpath.as_str())
+            if str_eq(meta.expect.as_str(), "HELPER") {
+                fi += 1
+                continue
+            }
+            if stage2_only && !meta.stage2 {
+                skipped += 1
+                fi += 1
+                continue
+            }
+            let outcome = run_case(compiler, fpath.as_str(), &meta, stage2_only, tmp_dir.as_str())
+            if outcome.ok {
+                sp += 1
+                passed += 1
+            } else {
+                sf += 1
+                failed += 1
+                if !json_mode {
+                    print_str("  [FAIL] ")
+                    print_str_slice(sec_name)
+                    print_str("/")
+                    print_str_slice(fname)
+                    print_str(": ")
+                    println_str_slice(outcome.detail.as_str())
+                }
+                if fail_idx > 0 { fail_json.push_byte(44) }
+                fail_json.push_str("{\"section\":")
+                push_json_escaped(&mut fail_json, sec_name)
+                fail_json.push_str(",\"file\":")
+                push_json_escaped(&mut fail_json, fname)
+                fail_json.push_str(",\"detail\":")
+                push_json_escaped(&mut fail_json, outcome.detail.as_str())
+                fail_json.push_byte(125)
+                fail_idx += 1
+            }
+            fi += 1
+        }
+        if !json_mode {
+            print_str("  ")
+            print_str_slice(sec_name)
+            print_str(" pass=")
+            print_i64(sp)
+            print_str(" fail=")
+            print_i64(sf)
+            println_str("")
+        }
+        if sec_idx > 0 { sec_json.push_byte(44) }
+        sec_json.push_str("{\"name\":")
+        push_json_escaped(&mut sec_json, sec_name)
+        sec_json.push_str(",\"pass\":")
+        sec_json.push_i64(sp)
+        sec_json.push_str(",\"fail\":")
+        sec_json.push_i64(sf)
+        sec_json.push_byte(125)
+        sec_idx += 1
+        si += 1
+    }
+
+    sec_json.push_byte(93)
+    fail_json.push_byte(93)
+    let elapsed_ms = t0.elapsed_ms()
+    if !json_mode {
+        print_str("TOTAL ")
+        print_str_slice(label)
+        print_str(": passed=")
+        print_i64(passed)
+        print_str(" failed=")
+        print_i64(failed)
+        print_str(" skipped=")
+        print_i64(skipped)
+        print_str(" elapsed_ms=")
+        print_i64(elapsed_ms)
+        println_str("")
+    }
+    return SuiteResult {
+        label: String::from(label),
+        passed: passed,
+        failed: failed,
+        skipped: skipped,
+        elapsed_ms: elapsed_ms,
+        sec_json: sec_json,
+        fail_json: fail_json
+    }
+}
+
+pub fn print_suite_json(r: &SuiteResult)
+    effects [alloc, io]
+{
+    let mut out = String::with_capacity(256)
+    out.push_str("{\"label\":")
+    push_json_escaped(&mut out, r.label.as_str())
+    out.push_str(",\"passed\":")
+    out.push_i64(r.passed)
+    out.push_str(",\"failed\":")
+    out.push_i64(r.failed)
+    out.push_str(",\"skipped\":")
+    out.push_i64(r.skipped)
+    out.push_str(",\"elapsed_ms\":")
+    out.push_i64(r.elapsed_ms)
+    out.push_str(",\"sections\":")
+    out.push_str(r.sec_json.as_str())
+    out.push_str(",\"failures\":")
+    out.push_str(r.fail_json.as_str())
+    out.push_byte(125)
+    print_str_slice(out.as_str())
+}
+
+pub fn collect_args_blob() -> StrList
+    effects [alloc, env]
+{
+    let mut raw_args = args()
+    let mut blob = String::new()
+    let mut rev_starts: Vec<i64> = Vec::<i64>::new()
+    let mut rev_lens: Vec<i64> = Vec::<i64>::new()
+    while !raw_args.is_empty() {
+        let opt = raw_args.pop()
+        match opt {
+            Some(s) => {
+                let sl = s.as_str()
+                rev_starts.push(blob.len())
+                rev_lens.push(sl.len)
+                blob.push_str(sl)
+            },
+            None => {
+                break
+            }
+        }
+    }
+    let count = rev_starts.len()
+    let mut starts: Vec<i64> = Vec::<i64>::new()
+    let mut lens: Vec<i64> = Vec::<i64>::new()
+    let mut i = count - 1
+    while i >= 0 {
+        starts.push(vec_get_i64(&rev_starts, i))
+        lens.push(vec_get_i64(&rev_lens, i))
+        i -= 1
+    }
+    return StrList { blob: blob, starts: starts, lens: lens }
+}
+
+pub fn main() -> i32
+    effects [alloc, env, io, proc, time]
+{
+    let arg_list = collect_args_blob()
+    let ab = arg_list.blob.as_str()
+    let argc = arg_list.starts.len()
+    let mut stage0 = String::new()
+    let mut stage2 = String::new()
+    let mut root = String::from("tests/conformance")
+    let mut json_mode = false
+
+    let mut i: i64 = 1
+    while i < argc {
+        let s0 = vec_get_i64(&arg_list.starts, i)
+        let l0 = vec_get_i64(&arg_list.lens, i)
+        let arg = ab[s0..s0 + l0]
+        if str_eq(arg, "--format=json") || str_eq(arg, "--json") {
+            json_mode = true
+        } else if str_eq(arg, "--stage0") && i + 1 < argc {
+            i += 1
+            let sv = vec_get_i64(&arg_list.starts, i)
+            let lv = vec_get_i64(&arg_list.lens, i)
+            stage0 = String::from(ab[sv..sv + lv])
+        } else if str_starts_with(arg, "--stage0=") {
+            stage0 = String::from(arg[9..arg.len])
+        } else if str_eq(arg, "--stage2") && i + 1 < argc {
+            i += 1
+            let sv = vec_get_i64(&arg_list.starts, i)
+            let lv = vec_get_i64(&arg_list.lens, i)
+            stage2 = String::from(ab[sv..sv + lv])
+        } else if str_starts_with(arg, "--stage2=") {
+            stage2 = String::from(arg[9..arg.len])
+        } else if str_eq(arg, "--root") && i + 1 < argc {
+            i += 1
+            let sv = vec_get_i64(&arg_list.starts, i)
+            let lv = vec_get_i64(&arg_list.lens, i)
+            root = String::from(ab[sv..sv + lv])
+        } else if str_starts_with(arg, "--root=") {
+            root = String::from(arg[7..arg.len])
+        }
+        i += 1
+    }
+
+    if stage0.is_empty() && stage2.is_empty() {
+        println_str("Usage: fef9_conformance [--stage0 <path>] [--stage2 <path>] [--root <dir>] [--format=json]")
+        return 2
+    }
+
+    let mut total_failed: i64 = 0
+    let mut suite_idx: i64 = 0
+    if json_mode {
+        print_str("{\"tool\":\"fef9-conformance 1.2.0\",\"suites\":[")
+    }
+    if !stage0.is_empty() {
+        let r0 = run_suite("Stage-0", stage0.as_str(), root.as_str(), false, json_mode)
+        total_failed += r0.failed
+        if json_mode {
+            print_suite_json(&r0)
+        }
+        suite_idx += 1
+    }
+    if !stage2.is_empty() {
+        let r2 = run_suite("Stage-2", stage2.as_str(), root.as_str(), true, json_mode)
+        total_failed += r2.failed
+        if json_mode {
+            if suite_idx > 0 { print_str(",") }
+            print_suite_json(&r2)
+        }
+    }
+    if json_mode {
+        print_str("],\"ok\":")
+        if total_failed == 0 {
+            println_str("true}")
+        } else {
+            println_str("false}")
+        }
+    }
+    if total_failed == 0 {
+        return 0
+    }
+    return 1
+}

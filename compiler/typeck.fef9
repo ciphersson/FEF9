@@ -76,15 +76,13 @@ pub fn tc_expr(cx: &mut Compiler, id: i64) -> i64
         }
         let ci = find_const(cx, a)
         if ci >= 0 {
-            let mut t: i64 = 0
-            unsafe { t = ptr_read_u64(cx.consts, ci * CONST_STRIDE + 1) as i64 }
+            let t = const_ty(cx, ci)
             nd_set(cx, id, 7, t)
             return t
         }
         let sti = find_static(cx, a)
         if sti >= 0 {
-            let mut t: i64 = 0
-            unsafe { t = ptr_read_u64(cx.statics, sti * STATIC_STRIDE + 1) as i64 }
+            let t = static_ty(cx, sti)
             nd_set(cx, id, 7, t)
             return t
         }
@@ -182,6 +180,36 @@ pub fn tc_expr(cx: &mut Compiler, id: i64) -> i64
         }
         let fi = find_fn(cx, a)
         if fi < 0 {
+            // Check qualified submodule call `modname__fn_name` (from `modname::fn_name`)
+            let callee_p = pool_ptr(cx, a)
+            let callee_n = cstr_len(callee_p)
+            let mut sep: i64 = -1
+            let mut si: i64 = 0
+            while si + 1 < callee_n {
+                let c0 = u8_at(callee_p, si)
+                let c1 = u8_at(callee_p, si + 1)
+                if c0 == 95 && c1 == 95 { sep = si; break }
+                si += 1
+            }
+            if sep > 0 {
+                let mod_sid = pool_add_slice(cx, callee_p, 0, sep)
+                let fn_sid = pool_add_slice(cx, callee_p, sep + 2, callee_n - (sep + 2))
+                let fn_cnt = cx.fns_len / FN_STRIDE
+                let mut qi: i64 = 0
+                while qi < fn_cnt {
+                    if fn_get(cx, qi, 0) == fn_sid && fn_get(cx, qi, 16) == mod_sid {
+                        if fn_get(cx, qi, 15) == 0 && cx.cur_mod_sid != mod_sid {
+                            emit_err_name(cx, "E0316", ln, cl, "Cannot call private function across module boundary:", fn_sid)
+                            nd_set(cx, id, 7, fn_get(cx, qi, 3))
+                            return fn_get(cx, qi, 3)
+                        }
+                        let qrty = fn_get(cx, qi, 3)
+                        nd_set(cx, id, 7, qrty)
+                        return qrty
+                    }
+                    qi += 1
+                }
+            }
             emit_err_name(cx, "E0303", ln, cl, "Undefined function", a)
             nd_set(cx, id, 7, TY_UNKNOWN)
             return TY_UNKNOWN
@@ -205,8 +233,7 @@ pub fn tc_expr(cx: &mut Compiler, id: i64) -> i64
         if ty_is_struct_val(bt) { sidx = bt - TY_STRUCT_BASE }
         else if ty_is_struct_ref(bt) { sidx = bt - TY_REF_STRUCT_BASE }
         if sidx >= 0 {
-            let mut sname_sid: i64 = 0
-            unsafe { sname_sid = ptr_read_u64(cx.structs, sidx * STRUCT_STRIDE) as i64 }
+            let sname_sid = struct_name_sid(cx, sidx)
             let ms = pool_join3(cx, pool_ptr(cx, sname_sid), "__", pool_ptr(cx, b))
             let fi = find_fn(cx, ms)
             if fi >= 0 {
@@ -251,6 +278,11 @@ pub fn tc_expr(cx: &mut Compiler, id: i64) -> i64
             let et = bt - TY_PTR_BASE
             nd_set(cx, id, 7, et)
             return et
+        }
+        if bt != TY_UNKNOWN && !ty_is_ptr(bt) && bt != TY_STRSLICE {
+            emit_err(cx, "E0307", ln, cl, "Cannot index non-array/non-pointer value")
+            nd_set(cx, id, 7, TY_UNKNOWN)
+            return TY_UNKNOWN
         }
         nd_set(cx, id, 7, TY_U8)
         return TY_U8
@@ -323,6 +355,9 @@ pub fn tc_stmt(cx: &mut Compiler, id: i64)
         let mut ty = c
         if d >= 0 {
             let it = tc_expr(cx, d)
+            if c != TY_UNKNOWN && !tc_types_compat(cx, c, it) {
+                emit_err(cx, "E0305", ln, cl, "Type mismatch in let binding")
+            }
             if ty == TY_UNKNOWN { ty = it }
         }
         if ty == TY_UNKNOWN { ty = TY_I64 }
@@ -331,8 +366,11 @@ pub fn tc_stmt(cx: &mut Compiler, id: i64)
         return
     }
     if kind == NK_ASSIGN {
-        let _ = tc_expr(cx, a)
-        let _ = tc_expr(cx, b)
+        let lt = tc_expr(cx, a)
+        let rt = tc_expr(cx, b)
+        if !tc_types_compat(cx, lt, rt) {
+            emit_err(cx, "E0305", ln, cl, "Type mismatch in assignment")
+        }
         let lk = nd_get(cx, a, 0)
         if lk == NK_IDENT {
             let name_sid = nd_get(cx, a, 3)
@@ -386,6 +424,22 @@ pub fn tc_stmt(cx: &mut Compiler, id: i64)
     }
 }
 
+pub fn tc_types_compat(cx: &Compiler, dst: i64, src: i64) -> bool
+    effects [no_alloc]
+{
+    if dst == TY_UNKNOWN || src == TY_UNKNOWN || dst == src { return true }
+    if (dst == TY_BOOL) != (src == TY_BOOL) { return false }
+    if ty_is_array(dst) && ty_is_array(src) {
+        return tc_types_compat(cx, arr_elem_ty(cx, dst), arr_elem_ty(cx, src))
+    }
+    if ty_is_int(dst) && ty_is_int(src) { return true }
+    if ty_is_float(dst) && ty_is_float(src) { return true }
+    if ty_is_float(dst) != ty_is_float(src) { return false }
+    if ty_is_ptr(dst) && ty_is_ptr(src) { return true }
+    if (dst == TY_STRSLICE && ty_is_ptr(src)) || (src == TY_STRSLICE && ty_is_ptr(dst)) { return true }
+    return false
+}
+
 pub fn typecheck_program(cx: &mut Compiler)
     effects [alloc, io]
 {
@@ -408,8 +462,19 @@ pub fn typecheck_program(cx: &mut Compiler)
             let _ = local_push(cx, psid, pty, pmut, 0)
             p += 1
         }
+        let pre_e = fn_get(cx, i, 12)
+        if pre_e >= 0 {
+            let _ = tc_expr(cx, pre_e)
+        }
         let body = fn_get(cx, i, 8)
         tc_stmt(cx, body)
+        let post_e = fn_get(cx, i, 13)
+        if post_e >= 0 {
+            scope_push(cx)
+            let _ = local_push(cx, fn_get(cx, i, 14), cx.cur_ret_ty, 0, 0)
+            let _ = tc_expr(cx, post_e)
+            scope_pop(cx)
+        }
         i += 1
     }
 }

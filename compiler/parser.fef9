@@ -264,7 +264,7 @@ pub fn p_parse_arg_list(cx: &mut Compiler, out_start: &mut i64, out_count: &mut 
             tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
             tmp_cap = ncap
         }
-        unsafe { ptr_write_u64(tmp, cnt, e as u64) }
+        i64_put(tmp, cnt, e)
         cnt += 1
         p_skip_nl(cx)
         if !p_eat(cx, TK_COMMA) { break }
@@ -328,7 +328,7 @@ pub fn p_parse_primary(cx: &mut Compiler) -> i64
         }
         let mut tmp_cap: i64 = 8
         let mut tmp = alloc_bytes(tmp_cap * 8)
-        unsafe { ptr_write_u64(tmp, 0, first as u64) }
+        i64_put(tmp, 0, first)
         let mut cnt: i64 = 1
         while p_eat(cx, TK_COMMA) {
             p_skip_nl(cx)
@@ -339,7 +339,7 @@ pub fn p_parse_primary(cx: &mut Compiler) -> i64
                 tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
                 tmp_cap = ncap
             }
-            unsafe { ptr_write_u64(tmp, cnt, elem as u64) }
+            i64_put(tmp, cnt, elem)
             cnt += 1
             p_skip_nl(cx)
         }
@@ -384,10 +384,8 @@ pub fn p_parse_primary(cx: &mut Compiler) -> i64
                     tmp = buf_grow_i64(tmp, pairs * 2, tmp_cap, ncap - tmp_cap)
                     tmp_cap = ncap
                 }
-                unsafe {
-                    ptr_write_u64(tmp, pairs * 2, fname_sid as u64)
-                    ptr_write_u64(tmp, pairs * 2 + 1, val_expr as u64)
-                }
+                i64_put(tmp, pairs * 2, fname_sid)
+                i64_put(tmp, pairs * 2 + 1, val_expr)
                 pairs += 1
                 p_skip_nl(cx)
                 let _ = p_eat(cx, TK_COMMA)
@@ -539,7 +537,7 @@ pub fn p_parse_block(cx: &mut Compiler, is_unsafe: i64) -> i64
             tmp = buf_grow_i64(tmp, cnt, tmp_cap, ncap - tmp_cap)
             tmp_cap = ncap
         }
-        unsafe { ptr_write_u64(tmp, cnt, st as u64) }
+        i64_put(tmp, cnt, st)
         cnt += 1
     }
     let _ = p_expect(cx, TK_RBRACE, "Expected `}`")
@@ -673,31 +671,14 @@ pub fn p_parse_struct_decl(cx: &mut Compiler, is_packed: i64)
         let _ = p_expect(cx, TK_IDENT, "Expected field name")
         let _ = p_expect(cx, TK_COLON, "Expected `:` after field name")
         let fty = p_parse_type(cx)
-        let fcap = grow_cap_i64(cx.fields_cap, cx.fields_len, FIELD_STRIDE)
-        cx.fields = buf_grow_i64(cx.fields, cx.fields_len, cx.fields_cap, FIELD_STRIDE)
-        cx.fields_cap = fcap
-        unsafe {
-            ptr_write_u64(cx.fields, cx.fields_len, fname_sid as u64)
-            ptr_write_u64(cx.fields, cx.fields_len + 1, fty as u64)
-            ptr_write_u64(cx.fields, cx.fields_len + 2, fcnt as u64)
-        }
-        cx.fields_len += FIELD_STRIDE
+        field_push(cx, fname_sid, fty, fcnt)
         fcnt += 1
         p_skip_nl(cx)
         let _ = p_eat(cx, TK_COMMA)
     }
     let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing struct")
 
-    let scap = grow_cap_i64(cx.structs_cap, cx.structs_len, STRUCT_STRIDE)
-    cx.structs = buf_grow_i64(cx.structs, cx.structs_len, cx.structs_cap, STRUCT_STRIDE)
-    cx.structs_cap = scap
-    unsafe {
-        ptr_write_u64(cx.structs, cx.structs_len, name_sid as u64)
-        ptr_write_u64(cx.structs, cx.structs_len + 1, fstart as u64)
-        ptr_write_u64(cx.structs, cx.structs_len + 2, fcnt as u64)
-        ptr_write_u64(cx.structs, cx.structs_len + 3, is_packed as u64)
-    }
-    cx.structs_len += STRUCT_STRIDE
+    struct_push(cx, name_sid, fstart, fcnt, is_packed)
 }
 
 pub fn p_parse_enum_decl(cx: &mut Compiler)
@@ -725,14 +706,7 @@ pub fn p_parse_enum_decl(cx: &mut Compiler)
                 p_adv(cx)
             }
         }
-        let vcap = grow_cap_i64(cx.enum_vars_cap, cx.enum_vars_len, VAR_STRIDE)
-        cx.enum_vars = buf_grow_i64(cx.enum_vars, cx.enum_vars_len, cx.enum_vars_cap, VAR_STRIDE)
-        cx.enum_vars_cap = vcap
-        unsafe {
-            ptr_write_u64(cx.enum_vars, cx.enum_vars_len, vsid as u64)
-            ptr_write_u64(cx.enum_vars, cx.enum_vars_len + 1, next_val as u64)
-        }
-        cx.enum_vars_len += VAR_STRIDE
+        enum_var_push(cx, vsid, next_val)
         vcnt += 1
         next_val += 1
         p_skip_nl(cx)
@@ -740,18 +714,10 @@ pub fn p_parse_enum_decl(cx: &mut Compiler)
     }
     let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing enum")
 
-    let ecap = grow_cap_i64(cx.enums_cap, cx.enums_len, ENUM_STRIDE)
-    cx.enums = buf_grow_i64(cx.enums, cx.enums_len, cx.enums_cap, ENUM_STRIDE)
-    cx.enums_cap = ecap
-    unsafe {
-        ptr_write_u64(cx.enums, cx.enums_len, name_sid as u64)
-        ptr_write_u64(cx.enums, cx.enums_len + 1, vstart as u64)
-        ptr_write_u64(cx.enums, cx.enums_len + 2, vcnt as u64)
-    }
-    cx.enums_len += ENUM_STRIDE
+    enum_push(cx, name_sid, vstart, vcnt)
 }
 
-pub fn p_parse_fn_decl(cx: &mut Compiler, is_pure: i64, is_extern: i64, is_no_mangle: i64, impl_target_sid: i64)
+pub fn p_parse_fn_decl(cx: &mut Compiler, is_pure: i64, is_extern: i64, is_no_mangle: i64, impl_target_sid: i64, is_pub: i64)
     effects [alloc, io]
 {
     let ln = p_line(cx)
@@ -789,15 +755,7 @@ pub fn p_parse_fn_decl(cx: &mut Compiler, is_pure: i64, is_extern: i64, is_no_ma
             let _ = p_expect(cx, TK_COLON, "Expected `:` after parameter name")
             pty = p_parse_type(cx)
         }
-        let pcap = grow_cap_i64(cx.params_cap, cx.params_len, PARAM_STRIDE)
-        cx.params = buf_grow_i64(cx.params, cx.params_len, cx.params_cap, PARAM_STRIDE)
-        cx.params_cap = pcap
-        unsafe {
-            ptr_write_u64(cx.params, cx.params_len, psid as u64)
-            ptr_write_u64(cx.params, cx.params_len + 1, pty as u64)
-            ptr_write_u64(cx.params, cx.params_len + 2, pmut as u64)
-        }
-        cx.params_len += PARAM_STRIDE
+        param_push(cx, psid, pty, pmut)
         pcnt += 1
         p_skip_nl(cx)
         if !p_eat(cx, TK_COMMA) { break }
@@ -810,38 +768,56 @@ pub fn p_parse_fn_decl(cx: &mut Compiler, is_pure: i64, is_extern: i64, is_no_ma
     }
 
     let mut eff_mask: i64 = 0
+    let mut pre_expr: i64 = -1
+    let mut post_expr: i64 = -1
+    let mut post_res_sid: i64 = 0
     let mut body_nd: i64 = -1
     if is_extern == 0 {
         eff_mask = p_parse_effects(cx)
+        loop {
+            p_skip_nl(cx)
+            if p_peek(cx) == TK_IDENT && pool_eq_cstr(cx, p_val(cx), "pre") {
+                p_adv(cx)
+                p_skip_nl(cx)
+                let _ = p_expect(cx, TK_LBRACE, "Expected `{` after `pre`")
+                p_skip_nl(cx)
+                pre_expr = p_parse_expr(cx)
+                p_skip_nl(cx)
+                let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing `pre` contract")
+                continue
+            }
+            if p_peek(cx) == TK_IDENT && pool_eq_cstr(cx, p_val(cx), "post") {
+                p_adv(cx)
+                let _ = p_expect(cx, TK_LPAREN, "Expected `(` after `post`")
+                post_res_sid = p_val(cx)
+                let _ = p_expect(cx, TK_IDENT, "Expected result binding name in `post(...)`")
+                let _ = p_expect(cx, TK_RPAREN, "Expected `)` closing `post(...)`")
+                p_skip_nl(cx)
+                let _ = p_expect(cx, TK_LBRACE, "Expected `{` after `post(...)`")
+                p_skip_nl(cx)
+                post_expr = p_parse_expr(cx)
+                p_skip_nl(cx)
+                let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing `post` contract")
+                continue
+            }
+            break
+        }
         p_skip_nl(cx)
         body_nd = p_parse_block(cx, 0)
     } else {
         eff_mask = EFF_FFI
     }
 
-    if find_fn(cx, name_sid) >= 0 {
+    if cx.cur_mod_sid == 0 && find_fn(cx, name_sid) >= 0 {
         emit_err_name(cx, "E0301", ln, cl, "Duplicate function definition", name_sid)
         return
     }
 
-    let fcap = grow_cap_i64(cx.fns_cap, cx.fns_len, FN_STRIDE)
-    cx.fns = buf_grow_i64(cx.fns, cx.fns_len, cx.fns_cap, FN_STRIDE)
-    cx.fns_cap = fcap
-    unsafe {
-        ptr_write_u64(cx.fns, cx.fns_len, name_sid as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 1, pstart as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 2, pcnt as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 3, ret_ty as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 4, eff_mask as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 5, is_pure as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 6, is_extern as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 7, is_no_mangle as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 8, body_nd as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 9, ln as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 10, cl as u64)
-        ptr_write_u64(cx.fns, cx.fns_len + 11, is_impl as u64)
-    }
-    cx.fns_len += FN_STRIDE
+    fn_push(
+        cx, name_sid, pstart, pcnt, ret_ty, eff_mask, is_pure, is_extern,
+        is_no_mangle, body_nd, ln, cl, is_impl, pre_expr, post_expr,
+        post_res_sid, is_pub, cx.cur_mod_sid
+    )
     if is_no_mangle != 0 && pool_eq_cstr(cx, name_sid, "kernel_main") {
         cx.has_kernel_main = 1
     }
@@ -904,16 +880,7 @@ pub fn parse_program(cx: &mut Compiler)
             } else if p_peek(cx) == TK_TRUE { val = 1; p_adv(cx) }
             else if p_peek(cx) == TK_FALSE { val = 0; p_adv(cx) }
             if is_neg != 0 { val = 0 - val }
-            let ccap = grow_cap_i64(cx.consts_cap, cx.consts_len, CONST_STRIDE)
-            cx.consts = buf_grow_i64(cx.consts, cx.consts_len, cx.consts_cap, CONST_STRIDE)
-            cx.consts_cap = ccap
-            unsafe {
-                ptr_write_u64(cx.consts, cx.consts_len, name_sid as u64)
-                ptr_write_u64(cx.consts, cx.consts_len + 1, cty as u64)
-                ptr_write_u64(cx.consts, cx.consts_len + 2, val as u64)
-                ptr_write_u64(cx.consts, cx.consts_len + 3, is_neg as u64)
-            }
-            cx.consts_len += CONST_STRIDE
+            const_push(cx, name_sid, cty, val, is_neg)
             continue
         }
         if k == TK_STATIC {
@@ -924,22 +891,13 @@ pub fn parse_program(cx: &mut Compiler)
             let _ = p_expect(cx, TK_IDENT, "Expected static name")
             let _ = p_expect(cx, TK_COLON, "Expected `:` in static")
             let sty = p_parse_type(cx)
-            let scap = grow_cap_i64(cx.statics_cap, cx.statics_len, STATIC_STRIDE)
-            cx.statics = buf_grow_i64(cx.statics, cx.statics_len, cx.statics_cap, STATIC_STRIDE)
-            cx.statics_cap = scap
-            unsafe {
-                ptr_write_u64(cx.statics, cx.statics_len, name_sid as u64)
-                ptr_write_u64(cx.statics, cx.statics_len + 1, sty as u64)
-                ptr_write_u64(cx.statics, cx.statics_len + 2, sm as u64)
-                ptr_write_u64(cx.statics, cx.statics_len + 3, 1)
-            }
-            cx.statics_len += STATIC_STRIDE
+            static_push(cx, name_sid, sty, sm, 1)
             continue
         }
         if k == TK_EXTERN {
             p_adv(cx)
             if p_peek(cx) == TK_STR { p_adv(cx) }
-            p_parse_fn_decl(cx, 0, 1, 0, 0)
+            p_parse_fn_decl(cx, 0, 1, 0, 0, 1)
             is_no_mangle = 0
             continue
         }
@@ -952,16 +910,18 @@ pub fn parse_program(cx: &mut Compiler)
             while p_peek(cx) != TK_RBRACE && p_peek(cx) != TK_EOF {
                 p_skip_sep(cx)
                 if p_peek(cx) == TK_RBRACE { break }
-                let _ = p_eat(cx, TK_PUB)
+                let mut mpub: i64 = 0
+                if p_eat(cx, TK_PUB) { mpub = 1 }
                 let mut mp: i64 = 0
                 if p_eat(cx, TK_PURE) { mp = 1 }
-                p_parse_fn_decl(cx, mp, 0, 0, target_sid)
+                p_parse_fn_decl(cx, mp, 0, 0, target_sid, mpub)
             }
             let _ = p_expect(cx, TK_RBRACE, "Expected `}` closing impl block")
             continue
         }
 
-        let _ = p_eat(cx, TK_PUB)
+        let mut fpub: i64 = 0
+        if p_eat(cx, TK_PUB) { fpub = 1 }
         let mut fpure: i64 = 0
         if p_eat(cx, TK_PURE) { fpure = 1 }
         let k2 = p_peek(cx)
@@ -975,7 +935,7 @@ pub fn parse_program(cx: &mut Compiler)
             continue
         }
         if k2 == TK_FN {
-            p_parse_fn_decl(cx, fpure, 0, is_no_mangle, 0)
+            p_parse_fn_decl(cx, fpure, 0, is_no_mangle, 0, fpub)
             is_no_mangle = 0
             continue
         }

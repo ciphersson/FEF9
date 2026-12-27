@@ -2,8 +2,8 @@
 
 FEF9 ships **two** verified compilers that agree on language semantics and pass the formal conformance suite:
 
-1. **Stage-0 (`fef9c/`):** Written in Rust (`std`, `serde`, `serde_json` only). Supports the full `v1.0.0` language, generics, traits, tagged unions, async lowering, LSP, DWARF v5 / CodeView PDB debug info, package manager, and incremental `.o` compilation.
-2. **Stage-2 (`compiler/`):** Written 100% in pure FEF9 (`11` modules, `170` functions). Verified via a true **triple-stage bootstrap** (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
+1. **Stage-0 (`fef9c/`):** Written in Rust (`std`, `serde`, `serde_json` only). Supports the full `v1.2.0` language, generics, traits, tagged unions, async lowering, LSP, DWARF v5 / CodeView PDB debug info, package manager, and incremental `.o` compilation.
+2. **Stage-2 (`compiler/`):** Written 100% in pure FEF9 (`11` modules, `168` functions, `0` `unsafe { }` blocks across all 8 higher-level passes). Verified via a true **triple-stage bootstrap** (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
 
 ---
 
@@ -51,7 +51,7 @@ FEF9 ships **two** verified compilers that agree on language semantics and pass 
 | `compiler/effects.fef9` | Bitmask effect checker: bare-mode (`E0501`), callee propagation (`E0503`), purity (`E0504`) |
 | `compiler/ffi_audit.fef9` | Enforces `unsafe { ... }` (`E0901`) and `effects [ffi]` (`E0902`) |
 | `compiler/codegen.fef9` | Deterministic LLVM 20 IR emitter (Windows managed, AArch64 RPi4 bare-metal, `--check-ub` `E0702`/`E0706`) |
-| `compiler/driver.fef9` | Drives `clang.exe`, `ld.lld.exe`, `llvm-objcopy.exe` |
+| `compiler/driver.fef9` | Drives `clang`, `ld.lld`, `llvm-objcopy` with portable `-march=x86-64` default, `--target-cpu=<CPU>`, and `PATH` discovery |
 | `compiler/main.fef9` | CLI entry point (`check`, `emit-ir`, `build`, `run`, `--version`) |
 
 *(Note: `compiler/selfhost_front.fef9` is preserved as the earlier Stage-1/1.5 self-hosting milestone.)*
@@ -65,13 +65,13 @@ Stage-0 (Rust fef9c)
    | compiles compiler/main.fef9
    v
 Stage-1 (fef9c_stage1.exe)
-   | compiles compiler/main.fef9 -> stage2.ll (956,335 bytes) + fef9c_stage2.exe
+   | compiles compiler/main.fef9 -> stage2.ll (1,045,073 bytes) + fef9c_stage2.exe
    v
 Stage-2 (fef9c_stage2.exe)
-   | compiles compiler/main.fef9 -> stage3.ll (956,335 bytes) + fef9c_stage3.exe
+   | compiles compiler/main.fef9 -> stage3.ll (1,045,073 bytes) + fef9c_stage3.exe
    v
 ASSERT SHA-256(stage2.ll) == SHA-256(stage3.ll)
-  = 38C8A87F388DEE41629F1536D5C302CD883FE8C0880676B42DC3D2F1BAA600BD
+  = C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
 ```
 
 Because `compiler/` avoids timestamps, temp-file paths inside IR, and pointer-address ordering, the emitted LLVM IR reaches a deterministic fixed point byte-for-byte.
@@ -81,7 +81,8 @@ Stage-2 additionally compiles:
 - Core diagnostic checks (`E0302`, `E0308`, `E0401`, `E0501`, `E0503`, `E0504`, `E0901`, `E0902`).
 - Runtime `--check-ub` bounds traps (`E0702`).
 - Bare-metal Raspberry Pi 4 kernel (`kernel/hello_rpi4.fef9` -> `EM_AARCH64=183` ELF with `_start` and `kernel_main`, plus `kernel8.img`).
-- `24/24` `STAGE2: yes` conformance tests in `tests/conformance/`.
+- `37/37` `STAGE2: yes` conformance tests in `tests/conformance/` (including `pre`/`post` contracts `E0601`/`E0602` and `mod` visibility `E0316`/`E1005`).
+- 4 standalone zero-`unsafe`, zero-`extern "C"` pure-FEF9 CLI tools in `tools/` (`fef9_conformance`, `fef9_fmt_lint`, `fef9_pkg`, `fef9_lsp`).
 
 ---
 

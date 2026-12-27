@@ -1,6 +1,6 @@
-# FEF9 `v1.1.0` Standard Library Reference
+# FEF9 `v1.2.0` Standard Library Reference
 
-FEF9's standard library lives in `fef9c/std/`. Core zero-OS modules work in both `--mode=managed` and `--mode=bare`; OS modules are strictly rejected in `--mode=bare` (`E0501`).
+FEF9's standard library lives at top-level `std/` (`21` pure-FEF9 `.fef9` modules). Core zero-OS modules work in both `--mode=managed` and `--mode=bare`; OS modules are strictly rejected in `--mode=bare` (`E0501`).
 
 ---
 
@@ -25,6 +25,7 @@ FEF9's standard library lives in `fef9c/std/`. Core zero-OS modules work in both
 | `std::sort` | `std/sort.fef9` | Pure-FEF9 sorting helpers (integers, strings) |
 | `std::regex` | `std/regex.fef9` | Pure-FEF9 regular expression matching and counting |
 | `std::json` | `std/json.fef9` | Hardened RFC 8259 JSON helpers (`json_skip_ws`, `json_skip_string`, `json_parse_i64`, `json_validate`, `json_validate_bytes`, `json_max_depth`, `json_max_input_bytes`) |
+| `std::json_derive` | `std/json_derive.fef9` | Pure-FEF9 `@json` derive serialization/deserialization runtime helpers (extracted from `fef9c/src/reflection.rs`) |
 | `std::crypto` | `std/crypto.fef9` | `ct_eq`, `bytes_to_hex`, `sha256_bytes`, `sha256_hex` (FIPS 180-4), `hmac_sha256`, `hmac_sha256_hex` (RFC 4231), `chacha20_block`, `chacha20_xor`, `poly1305_mac` (RFC 8439), `chacha20_poly1305_seal`, `chacha20_poly1305_open` |
 
 *(Crypto note: SHA-512, HKDF, AES-GCM, X25519, and Ed25519 are planned follow-ups beyond the verified `v1.0.0` ChaCha20-Poly1305 / SHA-256 / HMAC suite.)*

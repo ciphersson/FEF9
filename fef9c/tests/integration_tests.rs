@@ -3857,7 +3857,7 @@ fn conformance_suite_spec_1_0_stage0_and_stage2() {
     let py_txt = format!("{}{}", String::from_utf8_lossy(&py_out.stdout), String::from_utf8_lossy(&py_out.stderr));
     assert!(py_out.status.success(), "conformance suite failed:\n{}", py_txt);
     assert!(py_txt.contains("TOTAL Stage-0: passed=54, failed=0"), "unexpected Stage-0 summary:\n{}", py_txt);
-    assert!(py_txt.contains("TOTAL Stage-2: passed=24, failed=0"), "unexpected Stage-2 summary:\n{}", py_txt);
+    assert!(py_txt.contains("TOTAL Stage-2: passed=37, failed=0"), "unexpected Stage-2 summary:\n{}", py_txt);
 
     // 2. Verify remaining non-single-file diagnostic codes programmatically
     let mut covered: HashSet<&'static str> = [
@@ -6558,4 +6558,263 @@ pub fn main() -> i32 effects [no_alloc, io] {
     assert_eq!(pv["fns_emitted"].as_u64(), Some(2));
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pure_fef9_core_upgrade_json_derive_stage2_and_conformance_tool() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap();
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_pure_core_upgrade");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 4.1: std/json_derive.fef9 passes check and lint with zero findings
+    let jd = root.join("std/json_derive.fef9");
+    let jd_chk = Command::new(compiler).args(["check", jd.to_str().unwrap()]).output().expect("check json_derive");
+    assert!(jd_chk.status.success(), "json_derive check failed: {}{}", String::from_utf8_lossy(&jd_chk.stdout), String::from_utf8_lossy(&jd_chk.stderr));
+    let jd_lint = Command::new(compiler).args(["lint", jd.to_str().unwrap(), "--strict"]).output().expect("lint json_derive");
+    assert!(jd_lint.status.success(), "json_derive lint failed: {}{}", String::from_utf8_lossy(&jd_lint.stdout), String::from_utf8_lossy(&jd_lint.stderr));
+
+    // 4.2: Stage-2 defaults to portable -march=x86-64 (no -march=native) and reports 1.2.0-selfhost
+    let s2_drv = fs::read_to_string(root.join("compiler/driver.fef9")).expect("read compiler/driver.fef9");
+    assert!(s2_drv.contains("-march=x86-64"), "Stage-2 driver must default to portable -march=x86-64");
+    assert!(!s2_drv.contains("-march=native"), "Stage-2 driver must not hardcode -march=native");
+    let s2_main = fs::read_to_string(root.join("compiler/main.fef9")).expect("read compiler/main.fef9");
+    assert!(s2_main.contains("1.2.0-selfhost"), "Stage-2 main must report 1.2.0-selfhost");
+    assert!(s2_main.contains("--target-cpu="), "Stage-2 main must accept --target-cpu=");
+
+    // 4.3: tools/fef9_conformance.fef9 passes check, lint --strict, builds release, and verifies 54/54 JSON
+    let tool_src = root.join("tools/fef9_conformance.fef9");
+    let t_chk = Command::new(compiler).args(["check", tool_src.to_str().unwrap()]).output().expect("check fef9_conformance");
+    assert!(t_chk.status.success(), "fef9_conformance check failed: {}{}", String::from_utf8_lossy(&t_chk.stdout), String::from_utf8_lossy(&t_chk.stderr));
+    let t_lint = Command::new(compiler).args(["lint", tool_src.to_str().unwrap(), "--strict"]).output().expect("lint fef9_conformance");
+    assert!(t_lint.status.success(), "fef9_conformance lint --strict failed: {}{}", String::from_utf8_lossy(&t_lint.stdout), String::from_utf8_lossy(&t_lint.stderr));
+
+    let tool_exe = tmp.join("fef9_conformance.exe");
+    let t_bld = Command::new(compiler)
+        .args(["build", tool_src.to_str().unwrap(), "--release", "-o", tool_exe.to_str().unwrap()])
+        .output()
+        .expect("build fef9_conformance");
+    assert!(t_bld.status.success(), "fef9_conformance build failed: {}{}", String::from_utf8_lossy(&t_bld.stdout), String::from_utf8_lossy(&t_bld.stderr));
+
+    let conf_root = root.join("tests/conformance");
+    let t_run = Command::new(&tool_exe)
+        .args(["--stage0", compiler.to_str().unwrap(), "--root", conf_root.to_str().unwrap(), "--format=json"])
+        .output()
+        .expect("run fef9_conformance");
+    let stdout = String::from_utf8_lossy(&t_run.stdout);
+    assert!(t_run.status.success(), "fef9_conformance failed: stdout={} stderr={}", stdout, String::from_utf8_lossy(&t_run.stderr));
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).expect("valid conformance json");
+    assert_eq!(report["ok"].as_bool(), Some(true));
+    assert_eq!(report["suites"][0]["passed"].as_u64(), Some(54));
+    assert_eq!(report["suites"][0]["failed"].as_u64(), Some(0));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pure_fef9_tools_44_fmt_lint_pkg_and_lsp() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap();
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_pure_tools_44");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Build all 3 standalone pure-FEF9 tools (check + lint --strict + release build)
+    let mut exes = std::collections::HashMap::new();
+    for tool in ["fef9_fmt_lint", "fef9_pkg", "fef9_lsp"] {
+        let src = root.join(format!("tools/{}.fef9", tool));
+        let txt = fs::read_to_string(&src).unwrap();
+        assert!(!txt.contains("extern \"C\" fn "), "{} must have zero extern \"C\"", tool);
+        let c = Command::new(compiler).args(["check", src.to_str().unwrap()]).output().unwrap();
+        assert!(c.status.success(), "{} check failed: {}{}", tool, String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let l = Command::new(compiler).args(["lint", src.to_str().unwrap(), "--strict"]).output().unwrap();
+        assert!(l.status.success(), "{} lint --strict failed: {}{}", tool, String::from_utf8_lossy(&l.stdout), String::from_utf8_lossy(&l.stderr));
+        let exe = tmp.join(format!("{}.exe", tool));
+        let b = Command::new(compiler).args(["build", src.to_str().unwrap(), "--release", "-o", exe.to_str().unwrap()]).output().unwrap();
+        assert!(b.status.success(), "{} build failed: {}{}", tool, String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
+        exes.insert(tool, exe);
+    }
+
+    // 1A: fef9_fmt_lint (L0101-L0104 + idempotent --write)
+    let fl = &exes["fef9_fmt_lint"];
+    for (fixture, code) in [
+        ("tests/conformance/sec3_types_generics/lint_l0101_snake_case.fef9", "L0101"),
+        ("tests/conformance/sec3_types_generics/lint_l0102_missing_effects.fef9", "L0102"),
+        ("tests/conformance/sec3_types_generics/lint_l0103_pure_impure.fef9", "L0103"),
+        ("tests/conformance/sec3_types_generics/lint_l0104_unreachable_arm.fef9", "L0104"),
+    ] {
+        let out = Command::new(fl).args(["lint", root.join(fixture).to_str().unwrap()]).output().unwrap();
+        let s = String::from_utf8_lossy(&out.stdout);
+        assert!(s.contains(code), "expected {} in {}", code, s);
+    }
+    let messy = tmp.join("messy.fef9");
+    fs::write(&messy, "use std::io;\nuse std::env;\npub fn main() -> i32\neffects [io, env]\n{\nreturn 0;\n}\n").unwrap();
+    assert!(Command::new(fl).args(["fmt", messy.to_str().unwrap(), "--write"]).status().unwrap().success());
+    let first = fs::read(&messy).unwrap();
+    assert!(Command::new(fl).args(["fmt", messy.to_str().unwrap(), "--check"]).status().unwrap().success());
+    assert!(Command::new(fl).args(["fmt", messy.to_str().unwrap(), "--write"]).status().unwrap().success());
+    let second = fs::read(&messy).unwrap();
+    assert_eq!(first, second, "fef9_fmt_lint fmt must be byte-for-byte idempotent");
+    let first_txt = String::from_utf8_lossy(&first);
+    assert!(first_txt.contains("use std::env\nuse std::io\n"), "imports must be sorted: {}", first_txt);
+    assert!(first_txt.contains("effects [env, io]"), "effects must be sorted: {}", first_txt);
+
+    // 1B: fef9_pkg (init -> verify -> tamper E1003 -> lock -> verify -> audit -> breach E0502)
+    let pkg = &exes["fef9_pkg"];
+    let pdir = tmp.join("demo_pkg");
+    assert!(Command::new(pkg).args(["init", pdir.to_str().unwrap(), "demo_app"]).status().unwrap().success());
+    assert!(Command::new(pkg).args(["verify", pdir.to_str().unwrap()]).status().unwrap().success());
+    let main_f = pdir.join("src/main.fef9");
+    fs::write(&main_f, format!("{}// tamper\n", fs::read_to_string(&main_f).unwrap())).unwrap();
+    let v_bad = Command::new(pkg).args(["verify", pdir.to_str().unwrap()]).output().unwrap();
+    assert!(!v_bad.status.success());
+    assert!(String::from_utf8_lossy(&v_bad.stdout).contains("E1003"));
+    assert!(Command::new(pkg).args(["lock", pdir.to_str().unwrap()]).status().unwrap().success());
+    assert!(Command::new(pkg).args(["verify", pdir.to_str().unwrap()]).status().unwrap().success());
+    assert!(Command::new(pkg).args(["audit", pdir.to_str().unwrap()]).status().unwrap().success());
+    fs::write(&main_f, "pub fn bad() effects [net] {\n}\n").unwrap();
+    let a_bad = Command::new(pkg).args(["audit", pdir.to_str().unwrap()]).output().unwrap();
+    assert!(!a_bad.status.success());
+    assert!(String::from_utf8_lossy(&a_bad.stdout).contains("E0502"));
+
+    // 1C: fef9_lsp (framed JSON-RPC 2.0 initialize, didOpen, hover, definition, completion, shutdown, exit)
+    let lsp = &exes["fef9_lsp"];
+    let frame = |v: serde_json::Value| -> Vec<u8> {
+        let b = serde_json::to_vec(&v).unwrap();
+        let mut out = format!("Content-Length: {}\r\n\r\n", b.len()).into_bytes();
+        out.extend_from_slice(&b);
+        out
+    };
+    let doc = "module app::demo\npub fn BadName() -> i64 {\n    return 1\n}\npub fn caller() -> i64\n    effects [no_alloc]\n{\n    return BadName()\n}\n";
+    let mut stdin_bytes = Vec::new();
+    for m in [
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        serde_json::json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        serde_json::json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.fef9","languageId":"fef9","version":1,"text":doc}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///demo.fef9"},"position":{"line":1,"character":9}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///demo.fef9"},"position":{"line":7,"character":12}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///demo.fef9"},"position":{"line":0,"character":0}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}),
+        serde_json::json!({"jsonrpc":"2.0","method":"exit","params":null}),
+    ] {
+        stdin_bytes.extend_from_slice(&frame(m));
+    }
+    let mut child = Command::new(lsp)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn fef9_lsp");
+    {
+        use std::io::Write;
+        child.stdin.as_mut().unwrap().write_all(&stdin_bytes).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "fef9_lsp exited non-zero");
+    let raw = String::from_utf8_lossy(&out.stdout);
+    assert!(raw.contains("\"name\":\"fef9-lsp-pure\""));
+    assert!(raw.contains("textDocument/publishDiagnostics"));
+    assert!(raw.contains("L0101"));
+    assert!(raw.contains("L0102"));
+    assert!(raw.contains("Defined symbol `BadName` at line 2"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pure_fef9_stage2_parity_and_native_tests_45() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap();
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let tmp = std::env::temp_dir().join("fef9c_test_native_suites_45");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    for suite in [
+        "test_core_language",
+        "test_collections_arena_drop",
+        "test_security_json_crypto_cpu",
+    ] {
+        let src = root.join(format!("tests/native/{}.fef9", suite));
+        let txt = fs::read_to_string(&src).unwrap();
+        assert!(!txt.contains("extern \"C\" fn "), "{} must be zero extern \"C\"", suite);
+        let c = Command::new(compiler).args(["check", src.to_str().unwrap()]).output().unwrap();
+        assert!(c.status.success(), "{} check failed: {}{}", suite, String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let l = Command::new(compiler).args(["lint", src.to_str().unwrap(), "--strict"]).output().unwrap();
+        assert!(l.status.success(), "{} lint --strict failed: {}{}", suite, String::from_utf8_lossy(&l.stdout), String::from_utf8_lossy(&l.stderr));
+        let exe = tmp.join(format!("{}.exe", suite));
+        let b = Command::new(compiler).args(["build", src.to_str().unwrap(), "--check-ub", "-o", exe.to_str().unwrap()]).output().unwrap();
+        assert!(b.status.success(), "{} build --check-ub failed: {}{}", suite, String::from_utf8_lossy(&b.stdout), String::from_utf8_lossy(&b.stderr));
+        let r = Command::new(&exe).output().unwrap();
+        assert!(r.status.success(), "{} failed with rc={:?}: {}{}", suite, r.status.code(), String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+        let t = Command::new(compiler).args(["test", src.to_str().unwrap(), "--check-ub"]).output().unwrap();
+        assert!(t.status.success(), "{} test --check-ub failed: {}{}", suite, String::from_utf8_lossy(&t.stdout), String::from_utf8_lossy(&t.stderr));
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pure_fef9_46_47_zero_unsafe_passes_top_level_std_and_workflows() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().unwrap();
+
+    // 4.6: All 8 higher-level Stage-2 compiler passes have 0 `unsafe { }` blocks in code
+    let passes = [
+        "borrowck.fef9",
+        "effects.fef9",
+        "ffi_audit.fef9",
+        "typeck.fef9",
+        "lexer.fef9",
+        "modules.fef9",
+        "parser.fef9",
+        "codegen.fef9",
+    ];
+    for p in passes {
+        let txt = fs::read_to_string(root.join("compiler").join(p)).expect("read compiler pass");
+        for line in txt.lines() {
+            // Skip comments and strip double-quoted string literals
+            let code_part = line.split("//").next().unwrap_or("");
+            let mut stripped = String::new();
+            let mut in_str = false;
+            let mut esc = false;
+            for ch in code_part.chars() {
+                if in_str {
+                    if esc { esc = false; }
+                    else if ch == '\\' { esc = true; }
+                    else if ch == '"' { in_str = false; }
+                } else if ch == '"' {
+                    in_str = true;
+                } else {
+                    stripped.push(ch);
+                }
+            }
+            assert!(
+                !stripped.contains("unsafe {") && !stripped.contains("unsafe{"),
+                "Expected 0 unsafe blocks in compiler/{}, found: {}",
+                p,
+                line
+            );
+        }
+    }
+
+    // 4.7: Top-level std/ is canonical and legacy fef9c/std/ is gone
+    let top_std = root.join("std");
+    assert!(top_std.join("arena.fef9").is_file());
+    assert!(top_std.join("json_derive.fef9").is_file());
+    assert!(!manifest_dir.join("std").exists(), "legacy fef9c/std/ must be removed");
+
+    // 4.7: Workspace CI and release workflows include triple bootstrap and pure-FEF9 tools
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+    assert!(ci.contains("stage2-bootstrap-and-pure-tools"));
+    assert!(ci.contains("fef9_conformance"));
+    assert!(ci.contains("SHA256"));
+    let rel = fs::read_to_string(root.join(".github/workflows/release.yml")).expect("read release.yml");
+    assert!(rel.contains("fef9c_stage2"));
+    assert!(rel.contains("fef9_fmt_lint"));
+    assert!(rel.contains("fef9_pkg"));
+    assert!(rel.contains("fef9_lsp"));
+    assert!(!rel.contains("fef9c/std"));
 }

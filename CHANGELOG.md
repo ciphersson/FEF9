@@ -2,6 +2,26 @@
 
 All notable changes to **FEF9** (*Frank Edward Forrester 9000*) are documented here.
 
+## [1.2.0] - 2026-12-27
+### Pure-FEF9 Core Upgrade (`4.1`-`4.7`)
+- **`4.1` Extracted `@json` Runtime Helpers Out of Rust:** Moved 593 lines of pure-FEF9 JSON derive runtime helpers from `fef9c/src/reflection.rs` into `std/json_derive.fef9` (reducing `reflection.rs` from `831` -> `237` lines via `include_str!("../../std/json_derive.fef9")`). Verified `fef9c check` OK and `fef9c lint --strict` `0` findings.
+- **`4.2` Portable Stage-2 Self-Hosted Compiler Baseline:** Upgraded `compiler/ast.fef9`, `compiler/main.fef9` (`1.2.0-selfhost`), and `compiler/driver.fef9` to default to portable **`-march=x86-64`** (replacing hardcoded `-march=native`), added opt-in `--target-cpu=<CPU>`, and added cross-platform `PATH` discovery fallback for `clang`, `ld.lld`, and `llvm-objcopy`.
+- **`4.3` Standalone Pure-FEF9 Conformance Runner (`tools/fef9_conformance.fef9`):** Zero-`unsafe`, zero-`extern "C"`, strict-lint clean standalone runner (`209 KB` release binary) supporting `--stage0`, `--stage2`, `--root`, and `--format=json`. Runs all `54/54` conformance tests in `3.84 s` JSON (**`1.20x` faster** than Python `4.61 s`).
+- **`4.4` Standalone Pure-FEF9 Developer Tools (`tools/`):** Added 3 more zero-`unsafe`, zero-`extern "C"`, strict-lint clean tools (`135-170 KB` release binaries):
+  - `tools/fef9_fmt_lint.fef9`: Byte-for-byte idempotent canonical `fmt --check`/`--write`/`--format=json` and `lint --strict` (`L0101`-`L0108`).
+  - `tools/fef9_pkg.fef9`: FIPS 180-4 SHA-256 `init`/`lock`/`verify` (`E1003`) and manifest/effect `audit` (`E1004`, `E0501`, `E0502`).
+  - `tools/fef9_lsp.fef9`: Binary-safe `Content-Length` framed JSON-RPC 2.0 Language Server (`initialize`, `didOpen`/`didChange` diagnostics, `hover`, `definition`, `completion`, `shutdown`, `exit`).
+- **`4.5` Stage-2 Parity Expansion (`24/24 -> 37/37`) & Native `@test` Suites:** Expanded Stage-2 across lexer (`E0101`-`E0103`), typeck (`E0305`, `E0307`), borrowck (`E0404`-`E0407` with CFG conditional move), runtime contracts (`pre`/`post` `E0601`/`E0602`), module/visibility checks (`E1005`, `E0316`), and `v1.0.1` security parity in `effects.fef9` / `ffi_audit.fef9`. Added 3 zero-`unsafe`, zero-`extern "C"` native pure-FEF9 `@test` suites under `tests/native/`.
+- **`4.6` Modernized Zero-`unsafe` Stage-2 Compiler Passes:** Consolidated all low-level memory and symbol-table access inside `compiler/ast.fef9`, bringing all 8 higher-level Stage-2 compiler passes (`borrowck`, `effects`, `ffi_audit`, `typeck`, `lexer`, `modules`, `parser`, `codegen`) to **`0` `unsafe { }` blocks**. Fixed a stray duplicate `mod` loop in `compiler/modules.fef9`.
+- **`4.7` Top-Level `std/` & Triple-Bootstrap CI/Release Workflows:** Promoted all `21` `.fef9` stdlib modules from `fef9c/std/` to top-level `std/` (`fef9c/src/frontend.rs` resolves `<repo>/std/` first). Updated `.github/workflows/ci.yml` to enforce the `std/` layout, install `tiktoken` before cross-platform `scripts/verify_llm_spec.py`, verify the **Stage-2 == Stage-3 SHA-256 fixed point**, and build/run all 4 pure-FEF9 tools and native `@test` suites. Updated `.github/workflows/release.yml` to package `fef9c`, `fef9c_stage2` (Windows), top-level `std/`, and all 4 pure-FEF9 tools.
+
+### Verification & Hygiene
+- `fef9c 1.2.0` debug & release builds: `0` warnings.
+- `fef9c_stage2 1.2.0-selfhost` triple bootstrap (`11` modules, `168` functions): `stage2.ll` == `stage3.ll` (`1,045,073` bytes, `SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381`).
+- Tests: **`75/75` integration tests**, **`5,000/5,000` fuzz inputs**, `54/54` Stage-0 & `37/37` Stage-2 conformance, `verify_llm_spec.py` (`3,850` cl100k / `3,891` o200k tokens, `13/13` snippets).
+- Live benchmark check (3 warmups + 9 runs, `8/8` exact SHA-256 output matches): `6/9` faster than `v0.6.0` under `--target-cpu=native` (`nbody` `169.76 ms`, `mandelbrot` `150.32 ms`, `binary_trees` `299.45 ms`, `binary_trees_safe_arena` `426.71 ms`, `file_word_count` `375.58 ms`, `json_parse` `93.05 ms`), `matmul_intrinsic` `138.90 ms` portable, `regex_dna` `102.65 ms` portable.
+- Hygiene: fixed stray em dash in `fef9c/src/typeck.rs`; made `scripts/verify_llm_spec.py` default `--compiler` cross-platform; passed full zero-PII/secret audit.
+
 ## [1.1.0] - 2026-12-25
 ### SemVer Note & Intermediate Patch History (`v1.0.1`)
 - Following `v1.0.0`, an internal `v1.0.1` security-audit patch addressed 5 hardening gaps surfaced by a 10-point exploit audit. Because this public release ships **both** those security fixes (plus Phases 1-7) **and** backward-compatible new features, it is published as **`v1.1.0`** under SemVer 2.0.0. All compiler tool banners (`c_abi.rs`, `fmt_lint.rs`, `test_runner.rs`) now read `env!("CARGO_PKG_VERSION")` directly from `fef9c/Cargo.toml`.

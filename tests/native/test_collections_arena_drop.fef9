@@ -1,0 +1,161 @@
+module tests::native::collections_arena_drop
+
+use std::arena
+
+// ============================================================================
+// Pure-FEF9 Native Test Suite: Collections, Safe Arena & Drop (4.5)
+// Covers String, Vec<T>, HashMap<K, V> across edge lengths, zero-unsafe
+// std::arena generational Arena<T> / ByteArena, and deterministic Drop.
+// Zero extern "C", zero unsafe, strict-lint clean.
+// ============================================================================
+
+struct Counter {
+    val: i64
+}
+
+pub fn make_edge_string(n: i64) -> String
+    effects [alloc]
+{
+    let mut s = String::with_capacity(n)
+    let mut i: i64 = 0
+    while i < n {
+        s.push_byte((65 + (i % 26)) as u8)
+        i += 1
+    }
+    return s
+}
+
+pub fn check_string_edges() -> i32
+    effects [alloc]
+{
+    let lens: i64[9] = [0, 1, 5, 6, 7, 15, 16, 32, 64]
+    let mut idx: i64 = 0
+    while idx < 9 {
+        let n = lens[idx]
+        let mut s = make_edge_string(n)
+        if s.len() != n { return 1 }
+        s.clear()
+        if s.len() != 0 { return 2 }
+        s.push_str("ok")
+        if !s.eq_str("ok") { return 3 }
+        idx += 1
+    }
+    return 0
+}
+
+pub fn check_vec_and_hashmap() -> i32
+    effects [alloc]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    let mut i: i64 = 0
+    while i < 64 {
+        v.push(i * 3)
+        i += 1
+    }
+    if v.len() != 64 { return 10 }
+    v.set(10, 999)
+    match v.get(10) {
+        Some(x) => { if x != 999 { return 11 } },
+        None => { return 12 }
+    }
+    v.clear()
+    if !v.is_empty() { return 13 }
+    v.push(42)
+    match v.pop() {
+        Some(x) => { if x != 42 { return 14 } },
+        None => { return 15 }
+    }
+
+    let mut m: HashMap<String, i64> = HashMap::<String, i64>::new()
+    m.insert(String::from("alpha"), 10)
+    m.insert(String::from("beta"), 20)
+    m.insert(String::from("gamma"), 30)
+    if m.len() != 3 { return 20 }
+    match m.get(String::from("beta")) {
+        Some(x) => { if x != 20 { return 21 } },
+        None => { return 22 }
+    }
+    m.remove(String::from("beta"))
+    if m.len() != 2 { return 23 }
+    match m.get(String::from("beta")) {
+        Some(_) => { return 24 },
+        None => {
+            let _ok = 0
+        }
+    }
+    m.clear()
+    if m.len() != 0 { return 25 }
+    return 0
+}
+
+pub fn check_safe_arena() -> i32
+    effects [alloc]
+{
+    let mut a: Arena<Counter> = Arena::<Counter>::with_capacity(8)
+    let r1 = a.alloc(Counter { val: 11 })
+    let r2 = a.alloc(Counter { val: 31 })
+    let v1 = match a.get(r1) {
+        Some(c) => c.val,
+        None => { return 30 }
+    }
+    let v2 = match a.get(r2) {
+        Some(c) => c.val,
+        None => { return 31 }
+    }
+    if v1 + v2 != 42 { return 32 }
+    a.reset()
+    match a.get(r1) {
+        Some(_) => { return 33 },
+        None => {
+            let _stale_rejected = 0
+        }
+    }
+    let r3 = a.alloc(Counter { val: 77 })
+    match a.get(r3) {
+        Some(c) => { if c.val != 77 { return 34 } },
+        None => { return 35 }
+    }
+
+    let mut ba = ByteArena::with_capacity(128)
+    match ba.alloc_bytes(16, 16) {
+        Some(h) => {
+            if !ba.write_u8(h, 0, 90) { return 36 }
+            match ba.read_u8(h, 0) {
+                Some(b) => { if b != 90 { return 37 } },
+                None => { return 38 }
+            }
+            ba.reset()
+            match ba.read_u8(h, 0) {
+                Some(_) => { return 39 },
+                None => {
+                    let _stale_bytes = 0
+                }
+            }
+        },
+        None => { return 40 }
+    }
+    return 0
+}
+
+pub fn run_all_checks() -> i32
+    effects [alloc]
+{
+    let r1 = check_string_edges()
+    if r1 != 0 { return r1 }
+    let r2 = check_vec_and_hashmap()
+    if r2 != 0 { return r2 }
+    return check_safe_arena()
+}
+
+@test
+pub fn test_collections_arena_suite()
+    effects [alloc]
+{
+    let _rc = run_all_checks()
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    return run_all_checks()
+}

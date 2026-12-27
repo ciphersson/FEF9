@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -16,7 +17,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--compiler",
-        default=str(Path(__file__).resolve().parents[1] / "fef9c" / "target" / "release" / "fef9c.exe"),
+        default=str(
+            Path(__file__).resolve().parents[1]
+            / "fef9c"
+            / "target"
+            / "release"
+            / ("fef9c.exe" if os.name == "nt" else "fef9c")
+        ),
     )
     args = ap.parse_args()
 

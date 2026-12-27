@@ -2515,6 +2515,12 @@ pub fn resolve_std_module(mod_path: &str) -> Option<PathBuf> {
                 }
             }
         }
+        if let Some(parent) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+            let repo_std_cand = parent.join(candidate_rel);
+            if repo_std_cand.exists() {
+                return Some(repo_std_cand);
+            }
+        }
         let manifest_cand = Path::new(env!("CARGO_MANIFEST_DIR")).join(candidate_rel);
         if manifest_cand.exists() {
             return Some(manifest_cand);

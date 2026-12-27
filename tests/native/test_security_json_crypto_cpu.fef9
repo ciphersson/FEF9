@@ -1,0 +1,98 @@
+module tests::native::security_json_crypto_cpu
+
+use std::crypto
+use std::json
+
+// ============================================================================
+// Pure-FEF9 Native Test Suite: Security, JSON, Crypto & CPU Dispatch (4.5)
+// Covers @json roundtrip + RFC 8259 malformed rejection, std::json validator,
+// FIPS 180-4 SHA-256 & RFC 4231 HMAC-SHA256 vectors, and cpu_dispatch_tier().
+// Zero extern "C", zero unsafe, strict-lint clean.
+// ============================================================================
+
+@json
+struct User {
+    id: i64,
+    name: String,
+    active: bool
+}
+
+pub fn check_json_security() -> i32
+    effects [alloc]
+{
+    let u = User { id: 7, name: String::from("Ada \"Lovelace\""), active: true }
+    let enc = u.to_json()
+    let dec = User::from_json(enc.as_str())
+    match dec {
+        Ok(v) => {
+            if v.id != 7 { return 1 }
+            if !v.name.eq_str("Ada \"Lovelace\"") { return 2 }
+            if !v.active { return 3 }
+        },
+        Err(_) => { return 4 }
+    }
+
+    // Reject duplicate keys, trailing data, bad escape, lone surrogate
+    match User::from_json("{\"id\":1,\"id\":2,\"name\":\"x\",\"active\":true}") {
+        Ok(_) => { return 5 },
+        Err(e) => { if e != 7 { return 6 } }
+    }
+    match User::from_json("{\"id\":1,\"name\":\"x\",\"active\":true} extra") {
+        Ok(_) => { return 7 },
+        Err(e) => { if e != 9 { return 8 } }
+    }
+    if json_validate("{\"ok\":true,\"arr\":[1,2,3]}") != 0 { return 9 }
+    if json_validate("{\"bad\":\"\\q\"}") != 3 { return 10 }
+    if json_max_depth() != 64 { return 11 }
+    if json_max_input_bytes() != 16777216 { return 12 }
+    return 0
+}
+
+pub fn check_crypto_vectors() -> i32
+    effects [alloc]
+{
+    // FIPS 180-4 SHA-256("abc")
+    let h = sha256_hex("abc")
+    if !h.eq_str("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
+        return 20
+    }
+    // RFC 4231 HMAC-SHA256("key", "The quick brown fox jumps over the lazy dog")
+    let mac = hmac_sha256_hex("key", "The quick brown fox jumps over the lazy dog")
+    if !mac.eq_str("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8") {
+        return 21
+    }
+    return 0
+}
+
+pub fn check_cpu_tier() -> i32
+    effects [no_alloc]
+{
+    let tier = cpu_dispatch_tier()
+    if tier < 0 || tier > 2 {
+        return 30
+    }
+    return 0
+}
+
+pub fn run_all_checks() -> i32
+    effects [alloc]
+{
+    let r1 = check_json_security()
+    if r1 != 0 { return r1 }
+    let r2 = check_crypto_vectors()
+    if r2 != 0 { return r2 }
+    return check_cpu_tier()
+}
+
+@test
+pub fn test_security_json_crypto_cpu_suite()
+    effects [alloc]
+{
+    let _rc = run_all_checks()
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    return run_all_checks()
+}

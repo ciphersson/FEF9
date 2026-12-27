@@ -37,6 +37,31 @@ pub fn drv_write_ir(cx: &Compiler, ir_path: ptr) -> bool
     return true
 }
 
+pub fn drv_file_exists(path: ptr) -> bool
+    effects [io, ffi]
+{
+    let mut fp: ptr = u64_to_ptr(0)
+    unsafe { fp = fopen(path, "rb") }
+    if ptr_to_u64(fp) == 0 {
+        return false
+    }
+    unsafe { let _ = fclose(fp) }
+    return true
+}
+
+pub fn drv_append_tool(cmd: ptr, len: &mut i64, win_path: ptr, fallback: ptr) -> bool
+    effects [io, ffi]
+{
+    if drv_file_exists(win_path) {
+        drv_str_append(cmd, len, "\"\"")
+        drv_str_append(cmd, len, win_path)
+        drv_str_append(cmd, len, "\"")
+        return true
+    }
+    drv_str_append(cmd, len, fallback)
+    return false
+}
+
 pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
     effects [alloc, io, ffi]
 {
@@ -53,7 +78,8 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
         drv_str_append(obj_path, &mut olen, ir_path)
         drv_str_append(obj_path, &mut olen, ".o")
 
-        drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\clang.exe\" --target=")
+        let used_outer = drv_append_tool(cmd, &mut len, "C:\\Program Files\\LLVM\\bin\\clang.exe", "clang")
+        drv_str_append(cmd, &mut len, " --target=")
         drv_str_append(cmd, &mut len, pool_ptr(cx, cx.target_sid))
         drv_str_append(cmd, &mut len, " -ffreestanding")
         if cx.release != 0 {
@@ -65,7 +91,11 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
         drv_str_append(cmd, &mut len, ir_path)
         drv_str_append(cmd, &mut len, "\" -o \"")
         drv_str_append(cmd, &mut len, obj_path)
-        drv_str_append(cmd, &mut len, "\"\"")
+        if used_outer {
+            drv_str_append(cmd, &mut len, "\"\"")
+        } else {
+            drv_str_append(cmd, &mut len, "\"")
+        }
 
         let mut rc: i32 = 0
         unsafe { rc = system(cmd) }
@@ -76,7 +106,7 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
         }
 
         len = 0
-        drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\ld.lld.exe\"")
+        let used_outer_ld = drv_append_tool(cmd, &mut len, "C:\\Program Files\\LLVM\\bin\\ld.lld.exe", "ld.lld")
         if cx.linker_sid != 0 {
             drv_str_append(cmd, &mut len, " -T \"")
             drv_str_append(cmd, &mut len, pool_ptr(cx, cx.linker_sid))
@@ -86,7 +116,11 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
         drv_str_append(cmd, &mut len, out_path)
         drv_str_append(cmd, &mut len, "\" \"")
         drv_str_append(cmd, &mut len, obj_path)
-        drv_str_append(cmd, &mut len, "\"\"")
+        if used_outer_ld {
+            drv_str_append(cmd, &mut len, "\"\"")
+        } else {
+            drv_str_append(cmd, &mut len, "\"")
+        }
         unsafe { rc = system(cmd) }
         free_bytes(obj_path)
         if rc != 0 {
@@ -96,11 +130,16 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
 
         if cx.raw_bin_sid != 0 {
             len = 0
-            drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\llvm-objcopy.exe\" -O binary \"")
+            let used_outer_oc = drv_append_tool(cmd, &mut len, "C:\\Program Files\\LLVM\\bin\\llvm-objcopy.exe", "llvm-objcopy")
+            drv_str_append(cmd, &mut len, " -O binary \"")
             drv_str_append(cmd, &mut len, out_path)
             drv_str_append(cmd, &mut len, "\" \"")
             drv_str_append(cmd, &mut len, pool_ptr(cx, cx.raw_bin_sid))
-            drv_str_append(cmd, &mut len, "\"\"")
+            if used_outer_oc {
+                drv_str_append(cmd, &mut len, "\"\"")
+            } else {
+                drv_str_append(cmd, &mut len, "\"")
+            }
             unsafe { rc = system(cmd) }
             if rc != 0 {
                 free_bytes(cmd)
@@ -111,10 +150,16 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
         return true
     }
 
-    // Managed Windows x86_64 native build
-    drv_str_append(cmd, &mut len, "\"\"C:\\Program Files\\LLVM\\bin\\clang.exe\"")
+    // Managed native build (portable x86-64 baseline by default, opt-in --target-cpu=<CPU>)
+    let used_outer = drv_append_tool(cmd, &mut len, "C:\\Program Files\\LLVM\\bin\\clang.exe", "clang")
     if cx.release != 0 {
-        drv_str_append(cmd, &mut len, " -O3 -march=native -ffp-contract=fast -fno-math-errno")
+        if cx.target_cpu_sid != 0 {
+            drv_str_append(cmd, &mut len, " -O3 -march=")
+            drv_str_append(cmd, &mut len, pool_ptr(cx, cx.target_cpu_sid))
+            drv_str_append(cmd, &mut len, " -ffp-contract=fast -fno-math-errno")
+        } else {
+            drv_str_append(cmd, &mut len, " -O3 -march=x86-64 -ffp-contract=fast -fno-math-errno")
+        }
     } else {
         drv_str_append(cmd, &mut len, " -O0")
     }
@@ -122,7 +167,11 @@ pub fn drv_build_native(cx: &Compiler, ir_path: ptr, out_path: ptr) -> bool
     drv_str_append(cmd, &mut len, ir_path)
     drv_str_append(cmd, &mut len, "\" -o \"")
     drv_str_append(cmd, &mut len, out_path)
-    drv_str_append(cmd, &mut len, "\"\"")
+    if used_outer {
+        drv_str_append(cmd, &mut len, "\"\"")
+    } else {
+        drv_str_append(cmd, &mut len, "\"")
+    }
 
     let mut rc: i32 = 0
     unsafe { rc = system(cmd) }
