@@ -11,7 +11,9 @@
 [![Renderer](https://img.shields.io/badge/Renderer-OpenGL_3.3_PBR_+_Ray_Tracing-ff2244?style=for-the-badge)](#what-powers-it)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22cc66?style=for-the-badge)](LICENSE)
 
-[**FEF9 Language**](https://github.com/ciphersson/FEF9) • [**Author Website**](https://frankforrester.com) • [**Watch 30s MP4 Video**](media/gameplay_30s.mp4) • [**Build It**](#building-from-source)
+[**⬇️ Download 442 KB EXE**](releases/FEF9_DOOM9000_442KB.exe) • [**⬇️ Download All-in-One OST EXE (9.47 MB)**](releases/FEF9_DOOM9000_ALL_IN_ONE.exe) • [**Watch 30s MP4 Video**](media/gameplay_30s.mp4) • [**Build It**](#building-from-source)
+
+[**FEF9 Language**](https://github.com/ciphersson/FEF9) • [**Author Website**](https://frankforrester.com)
 
 </div>
 
@@ -100,10 +102,10 @@ As you take damage in combat, the centered portrait inside the classic Doom `STB
 
 ## Packaging & Binary Sizes
 
-| Edition | Size | Dependencies | Notes |
-|---|---:|---|---|
-| **Zero-Asset Tiny Edition** | **442 KB** | OS system DLLs only | Pure procedural synth + full ray-traced 3D engine in a single tiny `.exe` |
-| **Single-File All-in-One OST Edition** | **9.47 MB** | OS system DLLs only | Custom multi-res `.exe` icon, 6-stage face atlas, and both MP3 tracks embedded directly inside one standalone `.exe` (Windows `.rc` / Linux `.incbin`) |
+| Edition | Size | Download | Dependencies | Notes |
+|---|---:|---|---|---|
+| **Zero-Asset Tiny Edition** | **442 KB** | [FEF9_DOOM9000_442KB.exe](releases/FEF9_DOOM9000_442KB.exe) | OS system DLLs only | Pure procedural synth + full ray-traced 3D engine in a single tiny `.exe` |
+| **Single-File All-in-One OST Edition** | **9.47 MB** | [FEF9_DOOM9000_ALL_IN_ONE.exe](releases/FEF9_DOOM9000_ALL_IN_ONE.exe) | OS system DLLs only | Custom multi-res `.exe` icon, 6-stage face atlas, and both MP3 tracks embedded directly inside one standalone `.exe` (Windows `.rc` / Linux `.incbin`) |
 
 ---
 
