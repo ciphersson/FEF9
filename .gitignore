@@ -4,6 +4,7 @@ target/
 
 # FEF9 compiled artifacts
 *.exe
+!examples/**/*.exe
 *.pdb
 *.ll
 *.o

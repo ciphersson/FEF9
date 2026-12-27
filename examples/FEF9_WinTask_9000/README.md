@@ -4,6 +4,7 @@ The ultimate sleek, modern, **Administrator-elevated** Windows 10/11 Task Manage
 
 Built for power users: zero Electron, zero Python, zero flicker, tiny native binary with embedded custom multi-resolution EXE icon and Windows 11 native rounded edges.
 
+- **Prebuilt Binary (302.5 KB)**: [**Download `FEF9_WinTask_9000.exe`**](releases/FEF9_WinTask_9000.exe) + [**`FEF9_WinTask_9000.exe.manifest`**](releases/FEF9_WinTask_9000.exe.manifest) *(keep both files side by side for UAC elevation & Per-Monitor V2 DPI)*
 - **FEF9 Language**: https://github.com/ciphersson/FEF9
 - **Author / Website**: http://Frankforrester.com
 - **License**: MIT — see [LICENSE](LICENSE)
