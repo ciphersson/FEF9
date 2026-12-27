@@ -1,0 +1,4 @@
+1   ICON   "assets/app_icon.ico"
+101 RCDATA "assets/face_atlas.rgba"
+102 RCDATA "music/loading_screen.mp3"
+103 RCDATA "music/d1.mp3"

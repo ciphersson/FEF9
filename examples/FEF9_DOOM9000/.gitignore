@@ -1,0 +1,8 @@
+build/
+*.exe
+*.ll
+*.res
+*.o
+FEF9_DOOM9000_ALL_IN_ONE
+fef9_doom9000_cfg.txt
+fef9_doom9000_scores.txt
