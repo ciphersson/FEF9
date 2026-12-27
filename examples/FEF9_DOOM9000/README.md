@@ -6,12 +6,12 @@
 ### *`FEF9_D00/\/\+9000!` — DOOM totally written in FEF9!!!! At a FACE MELTING 442KB!!!!!*
 
 [![Language: FEF9](https://img.shields.io/badge/Language-FEF9-ff5500?style=for-the-badge)](https://github.com/ciphersson/FEF9)
-[![Tiny Zero-Asset EXE](https://img.shields.io/badge/Zero--Asset_EXE-442_KB-00d4ff?style=for-the-badge)](#packaging--binary-sizes)
-[![All-in-One OST EXE](https://img.shields.io/badge/All--in--One_OST_EXE-9.47_MB-ffaa00?style=for-the-badge)](#packaging--binary-sizes)
+[![Tiny Zero-Asset EXE](https://img.shields.io/badge/%E2%AC%87%20Zero--Asset_EXE-442_KB-00d4ff?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe)
+[![All-in-One OST EXE](https://img.shields.io/badge/%E2%AC%87%20All--in--One_OST_EXE-9.47_MB-ffaa00?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_ALL_IN_ONE.exe)
 [![Renderer](https://img.shields.io/badge/Renderer-OpenGL_3.3_PBR_+_Ray_Tracing-ff2244?style=for-the-badge)](#what-powers-it)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22cc66?style=for-the-badge)](LICENSE)
 
-[**⬇️ Download 442 KB EXE**](releases/FEF9_DOOM9000_442KB.exe) • [**⬇️ Download All-in-One OST EXE (9.47 MB)**](releases/FEF9_DOOM9000_ALL_IN_ONE.exe) • [**Watch 30s MP4 Video**](media/gameplay_30s.mp4) • [**Build It**](#building-from-source)
+[**⬇️ Download 442 KB EXE**](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe) • [**⬇️ Download All-in-One OST EXE (9.47 MB)**](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_ALL_IN_ONE.exe) • [**Watch 30s MP4 Video**](media/gameplay_30s.mp4) • [**Build It**](#building-from-source)
 
 [**FEF9 Language**](https://github.com/ciphersson/FEF9) • [**Author Website**](https://frankforrester.com)
 
@@ -104,8 +104,8 @@ As you take damage in combat, the centered portrait inside the classic Doom `STB
 
 | Edition | Size | Download | Dependencies | Notes |
 |---|---:|---|---|---|
-| **Zero-Asset Tiny Edition** | **442 KB** | [FEF9_DOOM9000_442KB.exe](releases/FEF9_DOOM9000_442KB.exe) | OS system DLLs only | Pure procedural synth + full ray-traced 3D engine in a single tiny `.exe` |
-| **Single-File All-in-One OST Edition** | **9.47 MB** | [FEF9_DOOM9000_ALL_IN_ONE.exe](releases/FEF9_DOOM9000_ALL_IN_ONE.exe) | OS system DLLs only | Custom multi-res `.exe` icon, 6-stage face atlas, and both MP3 tracks embedded directly inside one standalone `.exe` (Windows `.rc` / Linux `.incbin`) |
+| **Zero-Asset Tiny Edition** | **442 KB** | [FEF9_DOOM9000_442KB.exe](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe) | OS system DLLs only | Pure procedural synth + full ray-traced 3D engine in a single tiny `.exe` |
+| **Single-File All-in-One OST Edition** | **9.47 MB** | [FEF9_DOOM9000_ALL_IN_ONE.exe](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_ALL_IN_ONE.exe) | OS system DLLs only | Custom multi-res `.exe` icon, 6-stage face atlas, and both MP3 tracks embedded directly inside one standalone `.exe` (Windows `.rc` / Linux `.incbin`) |
 
 ---
 

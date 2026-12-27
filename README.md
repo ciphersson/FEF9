@@ -19,7 +19,28 @@
 [![Conformance](https://img.shields.io/badge/conformance-54%2F54%20S0%20%7C%2024%2F24%20S2-198754?style=for-the-badge)](tests/conformance/)
 [![Bare-Metal](https://img.shields.io/badge/bare--metal-Raspberry%20Pi%204-C51A4A?style=for-the-badge)](docs/BARE_METAL_RPI4.md)
 
-[Quick Start](#quick-start) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
+[![Download Frank's FEF9 DOOM 442KB](https://img.shields.io/badge/%E2%AC%87%20Frank%27s%20FEF9%20DOOM!-442%20KB%20EXE-E63946?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe)
+[![Download Frank's FEF9 DOOM All-in-One OST](https://img.shields.io/badge/%E2%AC%87%20Frank%27s%20FEF9%20DOOM!%20OST-9.47%20MB%20All--in--One%20EXE-FF6B00?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_ALL_IN_ONE.exe)
+[![DOOM Showcase](https://img.shields.io/badge/Screenshots%20%26%20Video-FEF9__DOOM9000-00B4D8?style=for-the-badge)](examples/FEF9_DOOM9000/)
+[![Download WinTask 9000](https://img.shields.io/badge/%E2%AC%87%20WinTask%209000-302.5%20KB%20EXE-2B9348?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_WinTask_9000/releases/FEF9_WinTask_9000.exe)
+
+[Quick Start](#quick-start) | [Showcase Downloads](#showcase-apps-ready-to-run-windows-exes) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
+
+</div>
+
+---
+
+## Showcase Apps (Ready-to-Run Windows EXEs)
+
+<div align="center">
+
+<a href="examples/FEF9_DOOM9000/"><img src="examples/FEF9_DOOM9000/media/hero_banner.png" alt="Frank's FEF9 DOOM!" width="560"></a>
+
+| App | Size | One-Click Download | Details |
+| --- | ---: | :---: | --- |
+| **Frank's FEF9 DOOM! (Zero-Asset)** | **442 KB** | [![Download 442KB](https://img.shields.io/badge/Download-442%20KB%20EXE-E63946?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_442KB.exe) | Full OpenGL 3.3 PBR + ray-traced FPS with procedural synth in one tiny `.exe` ([Showcase](examples/FEF9_DOOM9000/)) |
+| **Frank's FEF9 DOOM! (All-in-One OST)** | **9.47 MB** | [![Download All-in-One](https://img.shields.io/badge/Download-9.47%20MB%20OST%20EXE-FF6B00?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_DOOM9000/releases/FEF9_DOOM9000_ALL_IN_ONE.exe) | Single standalone `.exe` with custom icon, 6-stage reactive Doom face bar & both MP3 tracks ([Showcase](examples/FEF9_DOOM9000/)) |
+| **FEF9 WinTask 9000 v2.1 PRO** | **302.5 KB** | [![Download WinTask](https://img.shields.io/badge/Download-302.5%20KB%20EXE-2B9348?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_WinTask_9000/releases/FEF9_WinTask_9000.exe) | Native Win32 Task Manager with live GPU/VRAM & up to 128 cores ([Showcase](examples/FEF9_WinTask_9000/)) |
 
 </div>
 
