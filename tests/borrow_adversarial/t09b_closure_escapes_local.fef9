@@ -1,0 +1,16 @@
+module adv::t09b
+
+pub fn make_adder() -> fn(i64) -> i64
+    effects [alloc]
+{
+    let base: i64 = 100
+    return |n: i64| -> i64 { return base + n }
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let f = make_adder()
+    print_i64(f(23))
+    return 0
+}

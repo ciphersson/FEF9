@@ -1,0 +1,18 @@
+module adv::t11a_real
+
+struct Parser {
+    data: String,
+    current: &str
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut p = Parser { data: String::from("hello"), current: "" }
+    p.current = p.data.as_str()
+    for i in 0..64 {
+        p.data.push_str("XXXXXXXX")
+    }
+    println_str_slice(p.current)
+    return 0
+}

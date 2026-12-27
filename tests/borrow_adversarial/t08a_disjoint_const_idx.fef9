@@ -1,0 +1,17 @@
+module adv::t08a_elem
+
+pub fn bump(a: &mut i64, b: &mut i64)
+    effects [no_alloc]
+{
+    *a = 10
+    *b = 30
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let mut arr: i64[4] = [1, 2, 3, 4]
+    bump(&mut arr[0], &mut arr[2])
+    print_i64(arr[0] + arr[2])
+    return 0
+}

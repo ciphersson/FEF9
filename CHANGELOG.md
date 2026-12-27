@@ -2,6 +2,21 @@
 
 All notable changes to **FEF9** (*Frank Edward Forrester 9000*) are documented here.
 
+## [1.2.1] - 2026-12-27
+### Borrow-Checker Adversarial Hardening (Zero `<'a>`, Zero `--release` Overhead)
+- **Inter-Procedural Provenance & Variance (`fef9c/src/borrowck.rs`):** Replaced single-origin tracking with multi-origin `extract_local_borrows` across function calls, `Option<&T>` / ref-holding enums, and slice reborrows (`&str` views). Blocks inner-scope escapes into outer slots (`E0404`, `E0405`) and variance traps (`E0408`: passing a shorter-lived borrow alongside `&mut <ref_slot>`).
+- **Zero Hidden Borrows (`fef9c/src/borrowck.rs`):** Added **`E0409`** (bans borrowed reference/slice fields in user structs; raw `ptr` remains allowed and index-based parsers work cleanly), **`E0410`** (bans borrowed references held across `.await` in lowered `__Future_*` structs), and **`E0411`** (bans mutating captured outer bindings inside by-value closures).
+- **Range-Accurate Mutable Slices (`borrowck.rs`, `typeck.rs`, `codegen.rs`):** Unwrapped `&mut arr[a..b]` and `&arr[a..b]` as typed slices and recorded constant `PlaceRange::Slice { start, end }` exclusive/shared loans. Disjoint mutable splits (`arr[0..2]` vs `arr[2..4]`) compile cleanly; overlapping splits (`arr[0..3]` vs `arr[2..4]`) fail with **`E0402`** naming the active conflicting holder.
+- **Packed 8-Byte Cross-Arena `ArenaRef` / `ArenaBytes` (`std/arena.fef9`, `monomorph.rs`):** Packed a non-zero 16-bit arena ID into the upper 16 bits of `gen` (`arena_tag = (arena_id_16 << 16) | gen_16`), keeping handles at **8 bytes** (single `u32` compare; `generation()` masks `& 65535` to preserve `1, 2, 3...`). Fixed `monomorph.rs` to auto-inject `std/arena.fef9` `statics` (`ARENA_NEXT_ID`). Cross-arena reuse now traps deterministically with **`[ARENA E0707]`** (`rc=102`).
+- **Thread, FFI, Codegen & Frontend Fixes:** Added **`E0305`** in `typeck.rs` rejecting capturing closures passed to `fn(...)` pointers (e.g., `spawn`), gated `ptr_to_u64(&...)` behind `unsafe { ... }` (**`E0901`** in `ffi_audit.rs`), emitted `%struct.<Name> = type i64` for unit-only enums in `codegen.rs`, skipped optional UTF-8 BOMs (`\u{feff}`) in `frontend.rs`, and clamped diagnostic patch slices to UTF-8 char boundaries in `diag.rs`.
+- **Adversarial Suite & Benchmarks Documentation:** Added [`tests/borrow_adversarial/`](tests/borrow_adversarial/) (42 `.fef9` tests + sanitized `run_adversarial.py`), [`benchmarks/BORROW_ADVERSARIAL_RESULTS.md`](benchmarks/BORROW_ADVERSARIAL_RESULTS.md) (`0` `COMPILES-UNSOUND` in safe code), and [`benchmarks/README.md`](benchmarks/README.md) indexing all benchmark reports.
+
+### Verification
+- `fef9c 1.2.1` debug & release builds: `0` warnings.
+- `fef9c-stage2 1.2.1-selfhost (pure FEF9)`: `stage2.ll` == `stage3.ll` (`1,045,073` bytes, `SHA256=AD09A3626A7BCD4A5FD9CDE23AFE30B2F56C6B55B1C592A559468E2D39D94469`).
+- Tests: **`76/76` integration tests** (including new `borrow_adversarial_suite_all_soundness_holes_closed`), **`5,000/5,000` fuzz inputs**, `std/arena.fef9` strict-lint `0` findings, `verify_llm_spec.py` (`3,850` cl100k / `3,891` o200k tokens, `13/13` snippets).
+- Speed check: `binary_trees_safe_arena.fef9` median **`439.61 ms`** (exact output `total=68332206`, zero regression vs `426.71 - 446.08 ms` baseline).
+
 ## [1.2.0] - 2026-12-27
 ### Pure-FEF9 Core Upgrade (`4.1`-`4.7`)
 - **`4.1` Extracted `@json` Runtime Helpers Out of Rust:** Moved 593 lines of pure-FEF9 JSON derive runtime helpers from `fef9c/src/reflection.rs` into `std/json_derive.fef9` (reducing `reflection.rs` from `831` -> `237` lines via `include_str!("../../std/json_derive.fef9")`). Verified `fef9c check` OK and `fef9c lint --strict` `0` findings.

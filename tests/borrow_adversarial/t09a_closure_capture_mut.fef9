@@ -1,0 +1,13 @@
+module adv::t09a
+
+pub fn main() -> i32
+    effects [io]
+{
+    let mut total: i64 = 0
+    let add = |n: i64| { total = total + n }
+    add(1)
+    total = 100
+    add(2)
+    print_i64(total)
+    return 0
+}

@@ -1,0 +1,15 @@
+module adv::t11b_fix
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut r: ArenaRef<i64> = ArenaRef::<i64>::null()
+    if true {
+        let mut a: Arena<i64> = Arena::<i64>::new()
+        r = a.alloc(42)
+    }
+    let mut a2: Arena<i64> = Arena::<i64>::new()
+    let _x = a2.alloc(999)
+    print_i64(a2.get_checked(r))
+    return 0
+}

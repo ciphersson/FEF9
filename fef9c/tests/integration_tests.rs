@@ -6576,12 +6576,12 @@ fn pure_fef9_core_upgrade_json_derive_stage2_and_conformance_tool() {
     let jd_lint = Command::new(compiler).args(["lint", jd.to_str().unwrap(), "--strict"]).output().expect("lint json_derive");
     assert!(jd_lint.status.success(), "json_derive lint failed: {}{}", String::from_utf8_lossy(&jd_lint.stdout), String::from_utf8_lossy(&jd_lint.stderr));
 
-    // 4.2: Stage-2 defaults to portable -march=x86-64 (no -march=native) and reports 1.2.0-selfhost
+    // 4.2: Stage-2 defaults to portable -march=x86-64 (no -march=native) and reports 1.2.1-selfhost
     let s2_drv = fs::read_to_string(root.join("compiler/driver.fef9")).expect("read compiler/driver.fef9");
     assert!(s2_drv.contains("-march=x86-64"), "Stage-2 driver must default to portable -march=x86-64");
     assert!(!s2_drv.contains("-march=native"), "Stage-2 driver must not hardcode -march=native");
     let s2_main = fs::read_to_string(root.join("compiler/main.fef9")).expect("read compiler/main.fef9");
-    assert!(s2_main.contains("1.2.0-selfhost"), "Stage-2 main must report 1.2.0-selfhost");
+    assert!(s2_main.contains("1.2.1-selfhost"), "Stage-2 main must report 1.2.1-selfhost");
     assert!(s2_main.contains("--target-cpu="), "Stage-2 main must accept --target-cpu=");
 
     // 4.3: tools/fef9_conformance.fef9 passes check, lint --strict, builds release, and verifies 54/54 JSON
@@ -6817,4 +6817,102 @@ fn pure_fef9_46_47_zero_unsafe_passes_top_level_std_and_workflows() {
     assert!(rel.contains("fef9_pkg"));
     assert!(rel.contains("fef9_lsp"));
     assert!(!rel.contains("fef9c/std"));
+}
+
+#[test]
+fn borrow_adversarial_suite_all_soundness_holes_closed() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir.parent().expect("repo root");
+    let compiler = manifest_dir.join("target/release/fef9c.exe");
+    assert!(compiler.exists(), "release compiler missing: {}", compiler.display());
+    let suite = root.join("tests/borrow_adversarial");
+    let tmp = root.join(".tmp_adv_reg");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // Every unsafe/unsound pattern must fail `fef9c check` with the expected code.
+    let must_reject: &[(&str, &str)] = &[
+        ("t01_dangling_local.fef9", "E0404"),
+        ("t02_param_return_dropped.fef9", "E0404"),
+        ("t02b_slice_param_return_dropped.fef9", "E0404"),
+        ("t03_ambiguous_source.fef9", "E0404"),
+        ("t04b_vec_slice_push.fef9", "E0402"),
+        ("t05b_container_ref_return.fef9", "E0404"),
+        ("t06_two_mut_borrows_call.fef9", "E0402"),
+        ("t07_mut_borrow_in_struct.fef9", "E0409"),
+        ("t08b_overlapping_slice_split.fef9", "E0402"),
+        ("t08b_same_const_idx.fef9", "E0402"),
+        ("t09a_closure_capture_mut.fef9", "E0411"),
+        ("t09b_closure_escapes_local.fef9", "E0309"),
+        ("t09b_closure_escapes_ref.fef9", "E0404"),
+        ("t10_async_borrow_across_await.fef9", "E0410"),
+        ("t10b_async_scope_drop.fef9", "E0410"),
+        ("t11a_self_referential_struct.fef9", "E0409"),
+        ("t11a_self_ref_reassigned.fef9", "E0409"),
+        ("t11b_scoped_arena_escape.fef9", "E0404"),
+        ("t12_drop_order_uam.fef9", "E0403"),
+        ("t13b_thread_data_race.fef9", "E0305"),
+        ("t13b_thread_raw_ptr_race.fef9", "E0901"),
+        ("t14a_effect_laundering_unsafe.fef9", "E0504"),
+        ("t14b_transmute_shared_to_mut.fef9", "E0303"),
+        ("t15_variance_trap.fef9", "E0408"),
+    ];
+    for &(fname, code) in must_reject {
+        let out = Command::new(&compiler)
+            .args(["check", suite.join(fname).to_str().unwrap()])
+            .output()
+            .expect("run fef9c check");
+        let txt = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success(), "{} unexpectedly passed check: {}", fname, txt);
+        assert!(txt.contains(code), "{} expected {}, got: {}", fname, code, txt);
+    }
+
+    // Valid programs must compile and run cleanly (including disjoint splits & unit-only enum match).
+    let must_pass: &[(&str, &str)] = &[
+        ("t05_hashmap_get_insert.fef9", "7"),
+        ("t08a_disjoint_const_idx.fef9", "40"),
+        ("t08a_disjoint_slice_split.fef9", ""),
+        ("t11a_idiomatic_index_parser.fef9", "world"),
+        ("t12_drop_order_normal.fef9", "body\na\nb"),
+        ("t12_drop_early_return.fef9", "early_ret\na"),
+        ("t12_drop_try_op.fef9", "b\na\n7"),
+        ("t12_drop_match_exit.fef9", "match_exit\nb\na"),
+        ("t13a_interior_mutability.fef9", "10\n20"),
+    ];
+    for &(fname, expected) in must_pass {
+        let exe = tmp.join(format!("{}.exe", fname));
+        let bld = Command::new(&compiler)
+            .args(["build", suite.join(fname).to_str().unwrap(), "--release", "-o", exe.to_str().unwrap()])
+            .output()
+            .expect("build");
+        assert!(bld.status.success(), "{} build failed: {}{}", fname, String::from_utf8_lossy(&bld.stdout), String::from_utf8_lossy(&bld.stderr));
+        let run = Command::new(&exe).output().expect("run");
+        assert!(run.status.success(), "{} run failed rc={:?}", fname, run.status.code());
+        let actual = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").trim().to_string();
+        assert_eq!(actual, expected, "{} stdout mismatch", fname);
+    }
+
+    // Cross-arena handle reuse and post-reset handle reuse must trap deterministically with [ARENA E0707] (rc=102).
+    for fname in ["t11b_arena_ref_escape.fef9", "t11b_arena_reset_trap.fef9"] {
+        let exe = tmp.join(format!("{}.exe", fname));
+        let bld = Command::new(&compiler)
+            .args(["build", suite.join(fname).to_str().unwrap(), "--release", "-o", exe.to_str().unwrap()])
+            .output()
+            .expect("build arena test");
+        assert!(bld.status.success(), "{} build failed", fname);
+        let run = Command::new(&exe).output().expect("run arena test");
+        assert_eq!(run.status.code(), Some(102), "{} expected rc=102", fname);
+        let txt = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(txt.contains("[ARENA E0707]"), "{} expected [ARENA E0707], got: {}", fname, txt);
+    }
+
+    // UTF-8 BOM input must not panic diag.rs or fail lexing.
+    let bom_file = tmp.join("bom.fef9");
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(b"module test::bom\npub fn main() -> i32\n    effects [no_alloc]\n{\n    return 0\n}\n");
+    fs::write(&bom_file, bytes).unwrap();
+    let bom_chk = Command::new(&compiler).args(["check", bom_file.to_str().unwrap()]).output().expect("check bom");
+    assert!(bom_chk.status.success(), "BOM check failed: {}{}", String::from_utf8_lossy(&bom_chk.stdout), String::from_utf8_lossy(&bom_chk.stderr));
+
+    let _ = fs::remove_dir_all(&tmp);
 }

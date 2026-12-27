@@ -1,0 +1,13 @@
+module adv::t13a
+
+pub fn main() -> i32
+    effects [alloc, io, concurrent]
+{
+    // FEF9 std::sync provides AtomicI64, AtomicBool, MutexI64, Channel<T> (no RefCell/SharedCell).
+    let m: MutexI64 = MutexI64::new(10)
+    let r: i64 = m.get()
+    m.set(20)
+    print_i64(r)
+    print_i64(m.get())
+    return 0
+}

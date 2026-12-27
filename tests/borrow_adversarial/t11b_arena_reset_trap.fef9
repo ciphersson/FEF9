@@ -1,0 +1,12 @@
+module adv::t11b_reset_fix
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut a: Arena<i64> = Arena::<i64>::with_capacity(4)
+    let r: ArenaRef<i64> = a.alloc(42)
+    a.reset()
+    let val = a.get_checked(r)
+    print_i64(val)
+    return 0
+}

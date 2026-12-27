@@ -1,0 +1,14 @@
+module adv::t04
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    let r: &i64 = &v[0]
+    v.push(4)
+    print_i64(*r)
+    return 0
+}

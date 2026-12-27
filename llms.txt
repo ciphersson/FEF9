@@ -19,6 +19,7 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 - [Hello Example](examples/hello.fef9): Minimal managed example with `@test` blocks.
 - [RPi4 Bare-Metal Kernel](kernel/hello_rpi4.fef9): Bare-metal AArch64 Raspberry Pi 4 UART kernel (`--mode=bare`).
 - [Unbiased Benchmarks](benchmark_unbiased/RESULTS.md): 6-language benchmark methodology and results vs C++, Rust, Fortran, JavaScript, and Python.
+- [Borrow Adversarial Results](benchmarks/BORROW_ADVERSARIAL_RESULTS.md): 42-file borrow-checker adversarial test suite report (`v1.2.1`, `0` `COMPILES-UNSOUND` in safe code).
 
 ## Pure-FEF9 Tools & Native Tests
 - [Conformance Runner](tools/fef9_conformance.fef9): Standalone zero-`unsafe` pure-FEF9 conformance runner (`--stage0`, `--stage2`, `--format=json`).

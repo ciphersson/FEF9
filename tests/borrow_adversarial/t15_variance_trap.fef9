@@ -1,0 +1,20 @@
+module adv::t15
+
+pub fn store(slot: &mut &i64, val: &i64)
+    effects [no_alloc]
+{
+    *slot = val
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let long_lived: i64 = 1
+    let mut slot: &i64 = &long_lived
+    if true {
+        let short_lived: i64 = 2
+        store(&mut slot, &short_lived)
+    }
+    print_i64(*slot)
+    return 0
+}

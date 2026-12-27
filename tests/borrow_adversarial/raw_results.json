@@ -1,0 +1,1152 @@
+[
+  {
+    "file": "t01_dangling_local.fef9",
+    "name": "t01_dangling_local",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot return borrow of local `x` which does not outlive this function\n  --> tests\\borrow_adversarial\\t01_dangling_local.fef9:6:9\n  |\n6 |     let x: i64 = 42\n  |         ^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t02_param_return_dropped.fef9",
+    "name": "t02_param_return_dropped",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot assign borrow of `v` (inner scope) into longer-lived binding `r`\n  --> tests\\borrow_adversarial\\t02_param_return_dropped.fef9:3:14\n  |\n3 | pub fn first(v: &Vec<i64>) -> &i64\n  |              ^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t02b_slice_param_return_dropped.fef9",
+    "name": "t02b_slice_param_return_dropped",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot assign borrow of `v` (inner scope) into longer-lived binding `r`\n  --> tests\\borrow_adversarial\\t02b_slice_param_return_dropped.fef9:15:17\n   |\n15 |         let mut v: Vec<i64> = Vec::<i64>::new()\n   |                 ^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t03_ambiguous_source.fef9",
+    "name": "t03_ambiguous_source",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot assign borrow of `short_lived` (inner scope) into longer-lived binding `r`\n  --> tests\\borrow_adversarial\\t03_ambiguous_source.fef9:18:13\n   |\n18 |         let short_lived: i64 = 2\n   |             ^^^^^^^^^^^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t04_vec_push_invalidation.fef9",
+    "name": "t04_vec_push_invalidation",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 2 error(s):\nerror[E0307] (typeck): Cannot index value of type `Named(\"Vec__i64\")`\n  --> tests\\borrow_adversarial\\t04_vec_push_invalidation.fef9:3:8\n  |\n3 | pub fn main() -> i32\n  |        ^^^^\n  = help: Index only arrays, slices, or maps with a valid index type.\nerror[E0402] (borrowck): Cannot mutate `v` while actively borrowed\n  --> tests\\borrow_adversarial\\t04_vec_push_invalidation.fef9:6:13\n  |\n6 |     let mut v: Vec<i64> = Vec::<i64>::new()\n  |             ^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t04b_vec_slice_push.fef9",
+    "name": "t04b_vec_slice_push",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0402] (borrowck): Cannot mutate `v` while actively borrowed\n  --> tests\\borrow_adversarial\\t04b_vec_slice_push.fef9:6:13\n  |\n6 |     let mut v: Vec<i64> = Vec::<i64>::new()\n  |             ^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t05_hashmap_get_insert.fef9",
+    "name": "t05_hashmap_get_insert",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t05_hashmap_get_insert.fef9 (2 structs, 1 enums, 0 statics, 0 impls, 23 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t05_hashmap_get_insert_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t05_hashmap_get_insert_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t05_hashmap_get_insert_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t05b_container_ref_return.fef9",
+    "name": "t05b_container_ref_return",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot assign borrow of `local` (inner scope) into longer-lived binding `opt`\n  --> tests\\borrow_adversarial\\t05b_container_ref_return.fef9:15:13\n   |\n15 |         let local: i64 = 777\n   |             ^^^^^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t06_two_mut_borrows_call.fef9",
+    "name": "t06_two_mut_borrows_call",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0402] (borrowck): Overlapping Exclusive borrow on `x`\n  --> tests\\borrow_adversarial\\t06_two_mut_borrows_call.fef9:13:13\n   |\n13 |     let mut x: i64 = 0\n   |             ^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t07_mut_borrow_in_struct.fef9",
+    "name": "t07_mut_borrow_in_struct",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 2 error(s):\nerror[E0409] (borrowck): Struct `Holder` cannot store borrowed reference field `r`; store owned data, an `i64` index, or an `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t07_mut_borrow_in_struct.fef9:3:8\n  |\n3 | struct Holder {\n  |        ^^^^^^\n  = help: Store owned data, an `i64` index, or an `ArenaRef<T>` instead of a reference field.\nerror[E0402] (borrowck): Cannot mutate `x` while actively borrowed\n  --> tests\\borrow_adversarial\\t07_mut_borrow_in_struct.fef9:10:13\n   |\n10 |     let mut x: i64 = 0\n   |             ^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t08a_disjoint_const_idx.fef9",
+    "name": "t08a_disjoint_const_idx",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t08a_disjoint_const_idx.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 2 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_const_idx_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "40\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_const_idx_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "40\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_const_idx_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "40\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t08a_disjoint_slice_split.fef9",
+    "name": "t08a_disjoint_slice_split",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t08a_disjoint_slice_split.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 1 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_slice_split_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_slice_split_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_disjoint_slice_split_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t08a_slice_expr.fef9",
+    "name": "t08a_slice_expr",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t08a_slice_expr.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 1 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_slice_expr_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_slice_expr_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08a_slice_expr_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t08b_overlapping_slice_split.fef9",
+    "name": "t08b_overlapping_slice_split",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0402] (borrowck): Overlapping Exclusive borrow on `arr` (conflicts with active Exclusive borrow held by `a`)\n  --> tests\\borrow_adversarial\\t08b_overlapping_slice_split.fef9:6:13\n  |\n6 |     let mut arr: i64[4] = [1, 2, 3, 4]\n  |             ^^^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t08b_same_const_idx.fef9",
+    "name": "t08b_same_const_idx",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0402] (borrowck): Overlapping Exclusive borrow on `arr[2]`\n  --> tests\\borrow_adversarial\\t08b_same_const_idx.fef9:14:15\n   |\n14 |     bump(&mut arr[2], &mut arr[2])\n   |               ^^^^^^\n  = help: End the earlier borrow or borrow disjoint struct fields.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t08b_slice_expr.fef9",
+    "name": "t08b_slice_expr",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t08b_slice_expr.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 1 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08b_slice_expr_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08b_slice_expr_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t08b_slice_expr_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t09a_closure_capture_mut.fef9",
+    "name": "t09a_closure_capture_mut",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0411] (borrowck): Closures capture by value and cannot mutate outer binding `total` in `__Closure_0__call`\n  --> tests\\borrow_adversarial\\t09a_closure_capture_mut.fef9:6:13\n  |\n6 |     let mut total: i64 = 0\n  |             ^^^^^\n  = help: Pass `&mut` as a parameter or return the updated value instead of mutating a captured outer variable.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t09b_closure_escapes_local.fef9",
+    "name": "t09b_closure_escapes_local",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0309] (typeck): Return type mismatch in `make_adder`: expected `FnPtr([I64], I64)`, found `Named(\"__Closure_0\")`\n  --> tests\\borrow_adversarial\\t09b_closure_escapes_local.fef9:3:8\n  |\n3 | pub fn make_adder() -> fn(i64) -> i64\n  |        ^^^^^^^^^^\n  = help: Return a value matching the function's declared return type.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t09b_closure_escapes_ref.fef9",
+    "name": "t09b_closure_escapes_ref",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 2 error(s):\nerror[E0309] (typeck): Return type mismatch in `make_adder_ref`: expected `FnPtr([I64], I64)`, found `Named(\"__Closure_0\")`\n  --> tests\\borrow_adversarial\\t09b_closure_escapes_ref.fef9:3:8\n  |\n3 | pub fn make_adder_ref() -> fn(i64) -> i64\n  |        ^^^^^^^^^^^^^^\n  = help: Return a value matching the function's declared return type.\nerror[E0404] (borrowck): Cannot return borrow of local `base` which does not outlive this function\n  --> tests\\borrow_adversarial\\t09b_closure_escapes_ref.fef9:6:9\n  |\n6 |     let base: i64 = 100\n  |         ^^^^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t10_async_borrow_across_await.fef9",
+    "name": "t10_async_borrow_across_await",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 2 error(s):\nerror[E0410] (borrowck): `async fn bad` cannot hold borrowed reference `v` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10_async_borrow_across_await.fef9:3:18\n  |\n3 | pub async fn bad(v: &Vec<i64>) -> i64\n  |                  ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\nerror[E0410] (borrowck): `async fn bad` cannot hold borrowed reference `r` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10_async_borrow_across_await.fef9:6:9\n  |\n6 |     let r: &i64 = &v[0]\n  |         ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t10b_async_drop_before_block_on.fef9",
+    "name": "t10b_async_drop_before_block_on",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 3 error(s):\nerror[E0303] (typeck): Undefined function `drop`\n  --> tests\\borrow_adversarial\\t10b_async_drop_before_block_on.fef9:18:5\n   |\n18 |     drop(v)\n   |     ^^^^\n  = help: Declare the function, fix its spelling, or add `use std::<module>`.\nerror[E0410] (borrowck): `async fn read_first` cannot hold borrowed reference `v` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10b_async_drop_before_block_on.fef9:3:25\n  |\n3 | pub async fn read_first(v: &Vec<i64>) -> i64\n  |                         ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\nerror[E0410] (borrowck): `async fn read_first` cannot hold borrowed reference `r` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10b_async_drop_before_block_on.fef9:6:9\n  |\n6 |     let r: &i64 = &v[0]\n  |         ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t10b_async_scope_drop.fef9",
+    "name": "t10b_async_scope_drop",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 2 error(s):\nerror[E0410] (borrowck): `async fn read_first` cannot hold borrowed reference `v` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10b_async_scope_drop.fef9:3:25\n  |\n3 | pub async fn read_first(v: &Vec<i64>) -> i64\n  |                         ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\nerror[E0410] (borrowck): `async fn read_first` cannot hold borrowed reference `r` across `.await`; pass owned values or `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t10b_async_scope_drop.fef9:6:9\n  |\n6 |     let r: &i64 = &v[0]\n  |         ^\n  = help: Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t11a_idiomatic_index_parser.fef9",
+    "name": "t11a_idiomatic_index_parser",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t11a_idiomatic_index_parser.fef9 (2 structs, 0 enums, 0 statics, 0 impls, 21 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11a_idiomatic_index_parser_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "world\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11a_idiomatic_index_parser_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "world\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11a_idiomatic_index_parser_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "world\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t11a_self_ref_reassigned.fef9",
+    "name": "t11a_self_ref_reassigned",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0409] (borrowck): Struct `Parser` cannot store borrowed reference field `current`; store owned data, an `i64` index, or an `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t11a_self_ref_reassigned.fef9:3:8\n  |\n3 | struct Parser {\n  |        ^^^^^^\n  = help: Store owned data, an `i64` index, or an `ArenaRef<T>` instead of a reference field.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t11a_self_referential_struct.fef9",
+    "name": "t11a_self_referential_struct",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0409] (borrowck): Struct `Parser` cannot store borrowed reference field `current`; store owned data, an `i64` index, or an `ArenaRef<T>`\n  --> tests\\borrow_adversarial\\t11a_self_referential_struct.fef9:3:8\n  |\n3 | struct Parser {\n  |        ^^^^^^\n  = help: Store owned data, an `i64` index, or an `ArenaRef<T>` instead of a reference field.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t11b_arena_ref_escape.fef9",
+    "name": "t11b_arena_ref_escape",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t11b_arena_ref_escape.fef9 (4 structs, 2 enums, 1 statics, 0 impls, 25 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_ref_escape_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_ref_escape_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_ref_escape_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t11b_arena_reset_trap.fef9",
+    "name": "t11b_arena_reset_trap",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t11b_arena_reset_trap.fef9 (4 structs, 2 enums, 1 statics, 0 impls, 25 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_reset_trap_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_reset_trap_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t11b_arena_reset_trap_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 102,
+          "stdout": "[ARENA E0707] Use-after-reset or invalid ArenaRef\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t11b_scoped_arena_escape.fef9",
+    "name": "t11b_scoped_arena_escape",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0404] (borrowck): Cannot return borrow of local `pool` which does not outlive this function\n  --> tests\\borrow_adversarial\\t11b_scoped_arena_escape.fef9:6:11\n  |\n6 |     arena pool(size: 128) {\n  |           ^^^^\n  = help: Return an owned value (`String`/`Vec<T>`) instead of a local reference.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t12_drop_early_return.fef9",
+    "name": "t12_drop_early_return",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_early_return.fef9 (2 structs, 0 enums, 0 statics, 0 impls, 20 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_early_return_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "early_ret\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_early_return_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "early_ret\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_early_return_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "early_ret\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t12_drop_match_exit.fef9",
+    "name": "t12_drop_match_exit",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_match_exit.fef9 (2 structs, 1 enums, 0 statics, 0 impls, 20 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t12_drop_match_exit_i64.fef9",
+    "name": "t12_drop_match_exit_i64",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_match_exit_i64.fef9 (2 structs, 0 enums, 0 statics, 0 impls, 20 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_i64_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_i64_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_match_exit_i64_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "match_exit\nb\na\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t12_drop_order_normal.fef9",
+    "name": "t12_drop_order_normal",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_order_normal.fef9 (2 structs, 0 enums, 0 statics, 0 impls, 19 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_order_normal_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "body\na\nb\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_order_normal_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "body\na\nb\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_order_normal_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "body\na\nb\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t12_drop_order_uam.fef9",
+    "name": "t12_drop_order_uam",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0403] (borrowck): Use of moved value `a`\n  --> tests\\borrow_adversarial\\t12_drop_order_uam.fef9:18:9\n   |\n18 |     let a: Loud = Loud { name: String::from(\"a\") }\n   |         ^\n  = help: Borrow (`&x`) instead of moving, or avoid moving inside a loop.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t12_drop_trap_path.fef9",
+    "name": "t12_drop_trap_path",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_trap_path.fef9 (2 structs, 0 enums, 0 statics, 0 impls, 20 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_trap_path_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 101,
+          "stdout": "[CONTRACT E0601] pre violation in `boom`\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_trap_path_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 101,
+          "stdout": "[CONTRACT E0601] pre violation in `boom`\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_trap_path_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 101,
+          "stdout": "[CONTRACT E0601] pre violation in `boom`\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t12_drop_try_op.fef9",
+    "name": "t12_drop_try_op",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t12_drop_try_op.fef9 (2 structs, 1 enums, 0 statics, 0 impls, 21 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_try_op_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "b\na\n7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_try_op_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "b\na\n7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t12_drop_try_op_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "b\na\n7\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t13a_interior_mutability.fef9",
+    "name": "t13a_interior_mutability",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t13a_interior_mutability.fef9 (3 structs, 0 enums, 0 statics, 0 impls, 19 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t13a_interior_mutability_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "10\n20\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t13a_interior_mutability_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "10\n20\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t13a_interior_mutability_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "10\n20\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t13b_thread_data_race.fef9",
+    "name": "t13b_thread_data_race",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0305] (typeck): Cannot pass capturing closure to `fn(...)` pointer parameter of `spawn`; capturing closures cannot convert to raw function pointers\n  --> tests\\borrow_adversarial\\t13b_thread_data_race.fef9:9:17\n  |\n9 |     let mut h = spawn(|| -> i64 {\n  |                 ^^^^^\n  = help: Convert or change the expression to match the expected type.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t13b_thread_raw_ptr_race.fef9",
+    "name": "t13b_thread_raw_ptr_race",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0901] (ffi_audit): `main` must wrap `ptr_to_u64(&...)` in `unsafe { ... }` (taking raw address of a reference)\n  --> tests\\borrow_adversarial\\t13b_thread_raw_ptr_race.fef9:14:8\n   |\n14 | pub fn main() -> i32\n   |        ^^^^\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t14a_effect_laundering_unsafe.fef9",
+    "name": "t14a_effect_laundering_unsafe",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0504] (effects): `pure fn sneaky` cannot call impure builtin `println_str`\n  --> tests\\borrow_adversarial\\t14a_effect_laundering_unsafe.fef9:7:9\n  |\n7 |         println_str(\"io from a pure function\")\n  |         ^^^^^^^^^^^\n  = help: Remove `pure` qualifier from `sneaky`\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t14b_raw_ptr_const_cast.fef9",
+    "name": "t14b_raw_ptr_const_cast",
+    "check": {
+      "rc": 0,
+      "stdout": "[check] OK: tests\\borrow_adversarial\\t14b_raw_ptr_const_cast.fef9 (0 structs, 0 enums, 0 statics, 0 impls, 1 fns)\n",
+      "stderr": "",
+      "timed_out": false
+    },
+    "builds": {
+      "debug": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t14b_raw_ptr_const_cast_debug.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "2\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "release": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t14b_raw_ptr_const_cast_release.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "2\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      },
+      "check_ub": {
+        "build": {
+          "rc": 0,
+          "stdout": "[build] OK: .tmp_adv\\t14b_raw_ptr_const_cast_check_ub.exe\n",
+          "stderr": "",
+          "timed_out": false
+        },
+        "run": {
+          "rc": 0,
+          "stdout": "2\n",
+          "stderr": "",
+          "timed_out": false
+        }
+      }
+    }
+  },
+  {
+    "file": "t14b_transmute_shared_to_mut.fef9",
+    "name": "t14b_transmute_shared_to_mut",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0303] (typeck): Undefined function `transmute`\n  --> tests\\borrow_adversarial\\t14b_transmute_shared_to_mut.fef9:9:27\n  |\n9 |         let m: &mut i64 = transmute(r)\n  |                           ^^^^^^^^^\n  = help: Declare the function, fix its spelling, or add `use std::<module>`.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  },
+  {
+    "file": "t15_variance_trap.fef9",
+    "name": "t15_variance_trap",
+    "check": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[check] FAILED with 1 error(s):\nerror[E0408] (borrowck): Cannot pass shorter-lived borrow of `short_lived` into call with mutable reference slot `slot` (invariance violation)\n  --> tests\\borrow_adversarial\\t15_variance_trap.fef9:15:13\n   |\n15 |         let short_lived: i64 = 2\n   |             ^^^^^^^^^^^\n  = help: Hoist the shorter-lived value above the mutable reference slot or store an owned value.\n",
+      "timed_out": false
+    },
+    "builds": {}
+  }
+]

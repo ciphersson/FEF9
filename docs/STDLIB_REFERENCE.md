@@ -1,4 +1,4 @@
-# FEF9 `v1.2.0` Standard Library Reference
+# FEF9 `v1.2.1` Standard Library Reference
 
 FEF9's standard library lives at top-level `std/` (`21` pure-FEF9 `.fef9` modules). Core zero-OS modules work in both `--mode=managed` and `--mode=bare`; OS modules are strictly rejected in `--mode=bare` (`E0501`).
 
@@ -10,7 +10,7 @@ FEF9's standard library lives at top-level `std/` (`21` pure-FEF9 `.fef9` module
 | --- | --- | --- | --- |
 | `core` | `std/core.fef9` | `Option<T>` (`Some`/`None`), `Result<T, E>` (`Ok`/`Err`), `Poll<T>` (`Ready`/`Pending`), `YieldOnce` (`new`, `poll`), `Drop`, `?` propagation | Yes |
 | `std::string` | `std/string.fef9` | `String` (`new`, `with_capacity`, `from`, `from_cstr`, `len`, `is_empty`, `clear`, `reserve`, `push_byte`, `push_str`, `push_i64`, `push_bool`, `as_str`, `as_cstr`, `eq_str`, `eq`, `Drop`) | Allocator-backed |
-| `std::arena` | `std/arena.fef9` | `Arena<T>` (`with_capacity`, `alloc`, `try_alloc`, `get`, `get_checked`, `set`, `reset`, `Drop`), `ArenaRef<T>` (8B `Copy` handle), `ByteArena` (`with_capacity`, `alloc_bytes`, `read_u8`, `write_u8`, `reset`, `Drop`), `ArenaBytes` (`Copy` handle) | Allocator-backed |
+| `std::arena` | `std/arena.fef9` | `Arena<T>` (`with_capacity`, `alloc`, `try_alloc`, `get`, `get_checked`, `set`, `reset`, `Drop`), `ArenaRef<T>` (packed 8B `Copy` handle with `(arena_id_16 << 16) | gen_16` tag), `ByteArena` (`with_capacity`, `alloc_bytes`, `read_u8`, `write_u8`, `reset`, `Drop`), `ArenaBytes` (`Copy` handle) | Allocator-backed |
 | `std::collections` | `std/collections.fef9` | `Box<T>` (`new`, `get`, `set`, `as_ptr`, `Drop`), `Vec<T>` (`new`, `with_capacity`, `len`, `is_empty`, `clear`, `reserve`, `push`, `pop`, `get`, `set`, `as_slice`, `Drop`), `HashMap<K, V>` | Allocator-backed |
 | `std::sync` | `std/sync.fef9` | `AtomicI64`, `AtomicBool` (`seq_cst`), `MutexI64`, `Channel<T>` (`effects [concurrent]`) | Managed |
 | `std::thread` | `std/thread.fef9` | `JoinHandle`, `spawn`, `sleep_ms`, `yield_now` (`effects [concurrent]`) | Managed |

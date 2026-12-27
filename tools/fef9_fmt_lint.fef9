@@ -857,7 +857,7 @@ pub fn main() -> i32
         }
         if json_mode {
             let mut out = String::with_capacity(128)
-            out.push_str("{\"tool\":\"fef9-fmt-pure 1.2.0\",\"file\":")
+            out.push_str("{\"tool\":\"fef9-fmt-pure 1.2.1\",\"file\":")
             push_json_escaped(&mut out, file_path.as_str())
             out.push_str(",\"changed\":")
             out.push_bool(changed)
@@ -879,7 +879,7 @@ pub fn main() -> i32
             ok = res.count == 0
         }
         let mut out = String::with_capacity(res.json.len() + 96)
-        out.push_str("{\"schema_version\":\"1.0\",\"tool\":\"fef9-lint-pure 1.2.0\",\"ok\":")
+        out.push_str("{\"schema_version\":\"1.0\",\"tool\":\"fef9-lint-pure 1.2.1\",\"ok\":")
         out.push_bool(ok)
         out.push_str(",\"findings\":")
         out.push_str(res.json.as_str())

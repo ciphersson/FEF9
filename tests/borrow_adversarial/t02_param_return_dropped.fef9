@@ -1,0 +1,22 @@
+module adv::t02
+
+pub fn first(v: &Vec<i64>) -> &i64
+    effects [no_alloc]
+{
+    return &v[0]
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut r: &i64 = u64_to_ptr(0)
+    if true {
+        let mut v: Vec<i64> = Vec::<i64>::new()
+        v.push(10)
+        v.push(20)
+        v.push(30)
+        r = first(&v)
+    }
+    print_i64(*r)
+    return 0
+}

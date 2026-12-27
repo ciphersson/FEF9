@@ -1,0 +1,23 @@
+module adv::t05b
+
+pub fn get_ref(x: &i64) -> Option<&i64>
+    effects [no_alloc]
+{
+    return Some(x)
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let mut y: i64 = 1
+    let mut opt: Option<&i64> = get_ref(&y)
+    if true {
+        let local: i64 = 777
+        opt = get_ref(&local)
+    }
+    match opt {
+        Some(r) => { print_i64(*r) }
+        None => { print_i64(-1) }
+    }
+    return 0
+}

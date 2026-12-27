@@ -1,0 +1,10 @@
+module adv::t08b_slice
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut arr: i64[4] = [1, 2, 3, 4]
+    let a: &mut [i64] = arr[0..3]
+    let b: &mut [i64] = arr[2..4]
+    return 0
+}

@@ -1,0 +1,16 @@
+module adv::t07
+
+struct Holder {
+    r: &mut i64
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let mut x: i64 = 0
+    let mut h: Holder = Holder { r: &mut x }
+    x = 100
+    *h.r = 200
+    print_i64(x)
+    return 0
+}

@@ -173,6 +173,20 @@ fn walk_expr(
                     symbol: caller.into(),
                     message: format!("`{}` must call raw intrinsic `{}` inside `unsafe`", caller, callee),
                 });
+            } else if callee == "ptr_to_u64"
+                && !in_unsafe
+                && args.iter().any(|(_, a)| matches!(a, Expr::Unary { op: "&" | "&mut", .. }))
+            {
+                errors.push(FfiAuditError {
+                    code: "E0901",
+                    severity: "error",
+                    stage: "ffi_audit",
+                    symbol: caller.into(),
+                    message: format!(
+                        "`{}` must wrap `ptr_to_u64(&...)` in `unsafe {{ ... }}` (taking raw address of a reference)",
+                        caller
+                    ),
+                });
             }
             for (_, a) in args {
                 walk_expr(caller, a, in_unsafe, has_ffi, extern_names, hw_names, sites, errors);

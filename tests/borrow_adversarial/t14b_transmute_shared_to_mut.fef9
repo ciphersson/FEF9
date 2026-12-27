@@ -1,0 +1,14 @@
+module adv::t14b
+
+pub fn main() -> i32
+    effects [io]
+{
+    let x: i64 = 1
+    let r: &i64 = &x
+    unsafe {
+        let m: &mut i64 = transmute(r)
+        *m = 2
+    }
+    print_i64(x)
+    return 0
+}

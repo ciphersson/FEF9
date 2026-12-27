@@ -172,6 +172,7 @@ pub struct TypeError {
 
 struct FnSig {
     param_count: usize,
+    param_types: Vec<Ty>,
     is_variadic: bool,
     ret: Ty,
 }
@@ -359,7 +360,10 @@ impl TypeChecker {
             ("Some", 1, Ty::Generic("Option".into())),
         ];
         for &(name, arity, ref ret) in builtins {
-            fns.insert(name.into(), FnSig { param_count: arity, is_variadic: false, ret: ret.clone() });
+            fns.insert(
+                name.into(),
+                FnSig { param_count: arity, param_types: Vec::new(), is_variadic: false, ret: ret.clone() },
+            );
         }
         Self {
             fns,
@@ -426,6 +430,7 @@ impl TypeChecker {
                 ef.name.clone(),
                 FnSig {
                     param_count: ef.params.len(),
+                    param_types: ef.params.iter().map(|(_, t)| Ty::from_ast(t)).collect(),
                     is_variadic: ef.is_variadic,
                     ret: Ty::from_ast(&ef.ret_type),
                 },
@@ -440,6 +445,7 @@ impl TypeChecker {
                 f.name.clone(),
                 FnSig {
                     param_count: f.params.len(),
+                    param_types: f.params.iter().map(|(_, t)| Ty::from_ast(t)).collect(),
                     is_variadic: false,
                     ret: Ty::from_ast(&f.ret_type),
                 },
@@ -642,6 +648,14 @@ impl TypeChecker {
             }
             Expr::Unary { op, operand } => {
                 let ot = self.check_expr(fn_name, operand, env);
+                if matches!(operand.as_ref(), Expr::Slice { .. }) && (*op == "&" || *op == "&mut") {
+                    if let Ty::Slice(elem, _) = ot {
+                        return Ty::Slice(elem, *op == "&mut");
+                    }
+                    if ot == Ty::StrSlice {
+                        return Ty::StrSlice;
+                    }
+                }
                 match *op {
                     "&" | "&mut" => match ot {
                         Ty::Named(n) => Ty::Ptr(n),
@@ -731,8 +745,9 @@ impl TypeChecker {
                 self.check_expr(fn_name, inner, env)
             }
             Expr::Call { callee, args, .. } => {
+                let mut arg_tys = Vec::with_capacity(args.len());
                 for (_, a) in args {
-                    self.check_expr(fn_name, a, env);
+                    arg_tys.push(self.check_expr(fn_name, a, env));
                 }
                 // Indirect call via local function-pointer variable
                 if let Some(var) = env.get(callee) {
@@ -778,9 +793,9 @@ impl TypeChecker {
                         Ty::Unknown
                     };
                 }
-                let sig_info = self.fns.get(callee).map(|s| (s.param_count, s.is_variadic, s.ret.clone()));
+                let sig_info = self.fns.get(callee).map(|s| (s.param_count, s.param_types.clone(), s.is_variadic, s.ret.clone()));
                 match sig_info {
-                    Some((param_count, is_variadic, ret)) => {
+                    Some((param_count, param_types, is_variadic, ret)) => {
                         if !is_variadic && args.len() != param_count {
                             self.err(
                                 fn_name,
@@ -793,6 +808,20 @@ impl TypeChecker {
                                 "E0304",
                                 format!("`{}` expects at least {} args, got {}", callee, param_count, args.len()),
                             );
+                        }
+                        for (pt, at) in param_types.iter().zip(arg_tys.iter()) {
+                            if matches!(pt, Ty::FnPtr(..))
+                                && matches!(at, Ty::Named(n) if n.starts_with("__Closure_"))
+                            {
+                                self.err(
+                                    fn_name,
+                                    "E0305",
+                                    format!(
+                                        "Cannot pass capturing closure to `fn(...)` pointer parameter of `{}`; capturing closures cannot convert to raw function pointers",
+                                        callee
+                                    ),
+                                );
+                            }
                         }
                         ret
                     }

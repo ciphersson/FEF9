@@ -1,0 +1,43 @@
+module adv::t12_try
+
+struct Loud {
+    name: String
+}
+
+impl Drop for Loud {
+    fn drop(&mut self)
+        effects [io]
+    {
+        println_str_slice(self.name.as_str())
+    }
+}
+
+pub fn fail_if_zero(x: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if x == 0 {
+        return Err(7)
+    }
+    return Ok(x)
+}
+
+pub fn run_try() -> Result<i64, i32>
+    effects [alloc, io]
+{
+    let a: Loud = Loud { name: String::from("a") }
+    let b: Loud = Loud { name: String::from("b") }
+    let v = fail_if_zero(0)?
+    let c: Loud = Loud { name: String::from("c") }
+    return Ok(v)
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let r = run_try()
+    match r {
+        Ok(v) => { print_i64(v) }
+        Err(e) => { print_i64(e as i64) }
+    }
+    return 0
+}

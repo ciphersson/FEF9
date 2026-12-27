@@ -292,7 +292,7 @@ pub fn write_lockfile(dir: &str) -> Result<i64, i32>
     let files = collect_sorted_fef9(src_dir.as_str())
     let fb = files.blob.as_str()
     let mut out = String::with_capacity(256)
-    out.push_str("{\"schema_version\":\"1.0\",\"tool\":\"fef9-pkg-pure 1.2.0\",\"files\":[")
+    out.push_str("{\"schema_version\":\"1.0\",\"tool\":\"fef9-pkg-pure 1.2.1\",\"files\":[")
     out.push_str("{\"path\":\"fef9.toml\",\"sha256\":")
     let th = sha256_hex(toml_data.as_str())
     push_json_escaped(&mut out, th.as_str())
@@ -438,7 +438,7 @@ pub fn cmd_verify(dir: &str) -> i32
         return 1
     }
     let mut out = String::with_capacity(128)
-    out.push_str("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.0\",\"verified_files\":")
+    out.push_str("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.1\",\"verified_files\":")
     out.push_i64(checked)
     out.push_str("}\n")
     let _ = write_stdout(out.as_str())
@@ -546,7 +546,7 @@ pub fn cmd_audit(dir: &str) -> i32
         }
         i += 1
     }
-    let _ = write_stdout("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.0\",\"audit\":\"clean\"}\n")
+    let _ = write_stdout("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.1\",\"audit\":\"clean\"}\n")
     return 0
 }
 
@@ -605,7 +605,7 @@ pub fn main() -> i32
         match write_lockfile(dir) {
             Ok(cnt) => {
                 let mut out = String::with_capacity(96)
-                out.push_str("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.0\",\"locked_files\":")
+                out.push_str("{\"ok\":true,\"tool\":\"fef9-pkg-pure 1.2.1\",\"locked_files\":")
                 out.push_i64(cnt)
                 out.push_str("}\n")
                 let _ = write_stdout(out.as_str())

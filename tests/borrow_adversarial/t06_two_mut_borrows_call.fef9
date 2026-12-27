@@ -1,0 +1,16 @@
+module adv::t06
+
+pub fn add_to(a: &mut i64, b: &mut i64)
+    effects [no_alloc]
+{
+    *a = *a + 1
+    *b = *b + 1
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut x: i64 = 0
+    add_to(&mut x, &mut x)
+    return 0
+}

@@ -1,0 +1,16 @@
+module adv::t04b
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    let s: &[i64] = v.as_slice()
+    for i in 0..64 {
+        v.push(i + 10)
+    }
+    print_i64(s[0])
+    return 0
+}

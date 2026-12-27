@@ -68,9 +68,15 @@ pub struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
+        let mut pos = 0;
+        let bytes = src.as_bytes();
+        // Skip optional UTF-8 BOM (common in Windows PowerShell files)
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            pos = 3;
+        }
         Self {
-            bytes: src.as_bytes(),
-            pos: 0,
+            bytes,
+            pos,
             line: 1,
             col: 1,
             paren_depth: 0,

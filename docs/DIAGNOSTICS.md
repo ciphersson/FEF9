@@ -1,4 +1,4 @@
-# FEF9 Diagnostic & Lint Code Reference (`v1.2.0`)
+# FEF9 Diagnostic & Lint Code Reference (`v1.2.1`)
 
 Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity, message, and exact `file:line:col` span (where applicable). Every code below is verified by `tests/conformance/` and `conformance_suite_spec_1_0_stage0_and_stage2`.
 
@@ -36,10 +36,14 @@ Every diagnostic emitted by `fef9c` has a stable code, compiler stage, severity,
 - `E0401`: Manual lifetime annotation (`<'a>`) permanently forbidden.
 - `E0402`: Conflicting overlapping borrow.
 - `E0403`: Use after move.
-- `E0404`: Returning dangling reference to local stack variable.
-- `E0405`: Storing local borrow into `static` global.
+- `E0404`: Returning dangling reference to local stack variable or assigning inner-scope borrow into longer-lived binding.
+- `E0405`: Storing local borrow into `static` global or escaping target.
 - `E0406`: Dynamic index aliasing conflict (`&mut arr[i]`, `&mut arr[j]`).
 - `E0407`: CFG conditional move or move inside loop without reinitialization.
+- `E0408`: Variance violation (passing shorter-lived borrow alongside `&mut <ref_slot>`).
+- `E0409`: Borrowed reference or slice field forbidden inside user `struct` (use owned data, `i64` index, or `ArenaRef<T>`; raw `ptr` stays allowed).
+- `E0410`: `async fn` cannot hold borrowed reference across `.await`.
+- `E0411`: Closure captures by value and cannot mutate an outer captured binding.
 
 ## Effects & Isolation (`E05xx`)
 - `E0501`: OS module or forbidden effect used in `--mode=bare`.

@@ -733,6 +733,10 @@ fn default_summary_for_code(code: &str) -> &'static str {
         "E0402" | "E0406" => "End the earlier borrow or borrow disjoint struct fields.",
         "E0403" | "E0407" => "Borrow (`&x`) instead of moving, or avoid moving inside a loop.",
         "E0404" | "E0405" => "Return an owned value (`String`/`Vec<T>`) instead of a local reference.",
+        "E0408" => "Hoist the shorter-lived value above the mutable reference slot or store an owned value.",
+        "E0409" => "Store owned data, an `i64` index, or an `ArenaRef<T>` instead of a reference field.",
+        "E0410" => "Pass owned values or `ArenaRef<T>` into `async fn` instead of borrows across `.await`.",
+        "E0411" => "Pass `&mut` as a parameter or return the updated value instead of mutating a captured outer variable.",
         "E0501" => "Remove `std::*` imports and OS effects in `--mode=bare`.",
         "E0502" => "Remove the effect exceeding the `fef9.toml` ceiling.",
         "E0503" => "Add the callee's required effect to `effects [...]`.",
@@ -1329,12 +1333,20 @@ fn compute_fix(
     }
     .or_else(|| {
         // Guaranteed concrete anchored patch object for every diagnostic on non-empty source
+        let mut s_idx = fallback_span.start.min(source.len());
+        let mut e_idx = fallback_span.end.min(source.len()).max(s_idx);
+        while s_idx > 0 && !source.is_char_boundary(s_idx) {
+            s_idx -= 1;
+        }
+        while e_idx < source.len() && !source.is_char_boundary(e_idx) {
+            e_idx += 1;
+        }
         Some(make_patch(
             file,
             source,
-            fallback_span.start,
-            fallback_span.end,
-            source[fallback_span.start.min(source.len())..fallback_span.end.min(source.len())].to_string(),
+            s_idx,
+            e_idx,
+            source[s_idx..e_idx].to_string(),
             "has-placeholders",
             default_summary_for_code(code).to_string(),
         ))

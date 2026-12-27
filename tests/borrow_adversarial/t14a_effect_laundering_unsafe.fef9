@@ -1,0 +1,17 @@
+module adv::t14a
+
+pub pure fn sneaky() -> i64
+    effects [no_alloc]
+{
+    unsafe {
+        println_str("io from a pure function")
+    }
+    return 0
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let _ = sneaky()
+    return 0
+}

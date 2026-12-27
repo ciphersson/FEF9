@@ -1,0 +1,19 @@
+module adv::t10
+
+pub async fn bad(v: &Vec<i64>) -> i64
+    effects [no_alloc]
+{
+    let r: &i64 = &v[0]
+    let _y = YieldOnce::new().await
+    return *r
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(42)
+    let res = block_on(bad(&v))
+    print_i64(res)
+    return 0
+}

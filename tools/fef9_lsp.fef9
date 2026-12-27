@@ -385,7 +385,7 @@ pub fn handle_message(body: &str, doc_uri: &mut String, doc_text: &mut String) -
         let mut resp = String::with_capacity(256)
         resp.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
         resp.push_i64(id)
-        resp.push_str(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"fef9-lsp-pure\",\"version\":\"1.2.0\"}}}")
+        resp.push_str(",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}},\"serverInfo\":{\"name\":\"fef9-lsp-pure\",\"version\":\"1.2.1\"}}}")
         send_rpc(resp.as_str())
         return true
     }

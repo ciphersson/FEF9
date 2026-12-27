@@ -1,0 +1,14 @@
+module adv::t14b_raw
+
+pub fn main() -> i32
+    effects [io]
+{
+    let x: i64 = 1
+    let r: &i64 = &x
+    unsafe {
+        let p: ptr = u64_to_ptr(ptr_to_u64(r))
+        ptr_write_u64(p, 0, 2)
+    }
+    print_i64(x)
+    return 0
+}

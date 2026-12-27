@@ -2,7 +2,7 @@
   "name": "fef9-lang",
   "displayName": "FEF9 Language Support",
   "description": "Syntax highlighting, LSP diagnostics, hover, completion, go-to-definition, formatting, and build tasks for FEF9 (.fef9).",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "publisher": "fef9-lang",
   "engines": {
     "vscode": "^1.85.0"

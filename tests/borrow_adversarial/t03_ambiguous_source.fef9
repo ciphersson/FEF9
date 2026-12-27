@@ -1,0 +1,23 @@
+module adv::t03
+
+pub fn pick(a: &i64, b: &i64, use_a: bool) -> &i64
+    effects [no_alloc]
+{
+    if use_a {
+        return a
+    }
+    return b
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let long_lived: i64 = 1
+    let mut r: &i64 = &long_lived
+    if true {
+        let short_lived: i64 = 2
+        r = pick(&long_lived, &short_lived, false)
+    }
+    print_i64(*r)
+    return 0
+}

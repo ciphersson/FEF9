@@ -1,0 +1,23 @@
+module adv::t02b
+
+pub fn first_slice(s: &[i64]) -> &[i64]
+    effects [no_alloc]
+{
+    return s[0..1]
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut dummy: i64[1] = [0]
+    let mut r: &[i64] = dummy[0..1]
+    if true {
+        let mut v: Vec<i64> = Vec::<i64>::new()
+        v.push(10)
+        v.push(20)
+        v.push(30)
+        r = first_slice(v.as_slice())
+    }
+    print_i64(r[0])
+    return 0
+}

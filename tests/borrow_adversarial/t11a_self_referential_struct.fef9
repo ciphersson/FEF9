@@ -1,0 +1,15 @@
+module adv::t11a
+
+struct Parser {
+    data: String,
+    current: &str
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let s = String::from("hello world")
+    let p = Parser { data: s, current: "hello" }
+    println_str_slice(p.current)
+    return 0
+}

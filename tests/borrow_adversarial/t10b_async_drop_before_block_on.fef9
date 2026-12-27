@@ -1,0 +1,26 @@
+module adv::t10b
+
+pub async fn read_first(v: &Vec<i64>) -> i64
+    effects [no_alloc]
+{
+    let r: &i64 = &v[0]
+    let _y = YieldOnce::new().await
+    return *r
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    v.push(42)
+    let mut fut = read_first(&v)
+    let p1 = fut.poll()
+    drop(v)
+    let mut junk: Vec<i64> = Vec::<i64>::new()
+    for i in 0..16 {
+        junk.push(999999)
+    }
+    let res = block_on(fut)
+    print_i64(res)
+    return 0
+}

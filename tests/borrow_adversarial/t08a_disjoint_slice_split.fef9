@@ -1,0 +1,12 @@
+module adv::t08a
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let mut arr: i64[4] = [1, 2, 3, 4]
+    let mut left: &mut [i64] = &mut arr[0..2]
+    let mut right: &mut [i64] = &mut arr[2..4]
+    left[0] = 10
+    right[0] = 30
+    return 0
+}

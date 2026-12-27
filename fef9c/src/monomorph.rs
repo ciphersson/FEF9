@@ -1893,6 +1893,11 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     let needs_arena = needs.needs_arena;
     if needs_arena {
         if let Some(ap) = load_std_source("arena") {
+            for st in ap.statics {
+                if !aug.statics.iter().any(|es| es.name == st.name) {
+                    aug.statics.push(st);
+                }
+            }
             for s in ap.structs {
                 if !aug.structs.iter().any(|es| es.name == s.name) {
                     aug.structs.push(s);

@@ -1535,6 +1535,8 @@ impl LlvmEmitter {
                     self.enums.insert(format!("{}::{}", e.name, v.name), val);
                     next_val = val + 1;
                 }
+                // Define unit-only enums as scalar i64 so by-value params/loads stay valid LLVM IR.
+                writeln!(self.header, "%struct.{} = type i64", e.name).unwrap();
             }
         }
 
@@ -3431,6 +3433,9 @@ impl LlvmEmitter {
                     (d, t)
                 }
                 "&" | "&mut" => {
+                    if matches!(operand.as_ref(), Expr::Slice { .. }) {
+                        return self.emit_expr(operand);
+                    }
                     let (p, inner) = self.emit_lvalue_ptr(operand);
                     (p, TypeExpr::Ptr(Box::new(inner)))
                 }

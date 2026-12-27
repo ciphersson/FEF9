@@ -1,0 +1,38 @@
+module adv::t12_match_ok
+
+struct Loud {
+    name: String
+}
+
+impl Drop for Loud {
+    fn drop(&mut self)
+        effects [io]
+    {
+        println_str_slice(self.name.as_str())
+    }
+}
+
+pub fn run_match(c: i64) -> i32
+    effects [alloc, io]
+{
+    let a: Loud = Loud { name: String::from("a") }
+    let b: Loud = Loud { name: String::from("b") }
+    match c {
+        0 => {
+            println_str_slice("match_exit")
+            return 10
+        }
+        _ => {
+            let d: Loud = Loud { name: String::from("d") }
+            return 20
+        }
+    }
+    return 0
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let _r = run_match(0)
+    return 0
+}

@@ -2,7 +2,7 @@
 
 FEF9 ships **two** verified compilers that agree on language semantics and pass the formal conformance suite:
 
-1. **Stage-0 (`fef9c/`):** Written in Rust (`std`, `serde`, `serde_json` only). Supports the full `v1.2.0` language, generics, traits, tagged unions, async lowering, LSP, DWARF v5 / CodeView PDB debug info, package manager, and incremental `.o` compilation.
+1. **Stage-0 (`fef9c/`):** Written in Rust (`std`, `serde`, `serde_json` only). Supports the full `v1.2.1` language, generics, traits, tagged unions, async lowering, LSP, DWARF v5 / CodeView PDB debug info, package manager, and incremental `.o` compilation.
 2. **Stage-2 (`compiler/`):** Written 100% in pure FEF9 (`11` modules, `168` functions, `0` `unsafe { }` blocks across all 8 higher-level passes). Verified via a true **triple-stage bootstrap** (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
 
 ---
@@ -71,7 +71,7 @@ Stage-2 (fef9c_stage2.exe)
    | compiles compiler/main.fef9 -> stage3.ll (1,045,073 bytes) + fef9c_stage3.exe
    v
 ASSERT SHA-256(stage2.ll) == SHA-256(stage3.ll)
-  = C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
+  = AD09A3626A7BCD4A5FD9CDE23AFE30B2F56C6B55B1C592A559468E2D39D94469
 ```
 
 Because `compiler/` avoids timestamps, temp-file paths inside IR, and pointer-address ordering, the emitted LLVM IR reaches a deterministic fixed point byte-for-byte.

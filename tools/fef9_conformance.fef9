@@ -797,7 +797,7 @@ pub fn main() -> i32
     let mut total_failed: i64 = 0
     let mut suite_idx: i64 = 0
     if json_mode {
-        print_str("{\"tool\":\"fef9-conformance 1.2.0\",\"suites\":[")
+        print_str("{\"tool\":\"fef9-conformance 1.2.1\",\"suites\":[")
     }
     if !stage0.is_empty() {
         let r0 = run_suite("Stage-0", stage0.as_str(), root.as_str(), false, json_mode)

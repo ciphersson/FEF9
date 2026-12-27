@@ -1,0 +1,17 @@
+module adv::t09b_ref
+
+pub fn make_adder_ref() -> fn(i64) -> i64
+    effects [alloc]
+{
+    let base: i64 = 100
+    let r: &i64 = &base
+    return |n: i64| -> i64 { return *r + n }
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let f = make_adder_ref()
+    print_i64(f(23))
+    return 0
+}

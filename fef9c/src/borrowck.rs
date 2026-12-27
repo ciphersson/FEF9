@@ -120,7 +120,10 @@ pub struct BorrowChecker {
     fn_locals: HashSet<String>,
     local_arrays: HashSet<String>,
     active_arenas: HashSet<String>,
-    local_borrows: HashMap<String, String>,
+    ref_enums: HashSet<String>,
+    ref_holding_vars: HashSet<String>,
+    var_decl_depth: HashMap<String, usize>,
+    local_borrows: HashMap<String, Vec<String>>,
     loop_outer_owned: Vec<HashSet<String>>,
     fn_ret_types: HashMap<String, TypeExpr>,
     loans: Vec<Loan>,
@@ -146,6 +149,9 @@ impl BorrowChecker {
             fn_locals: HashSet::new(),
             local_arrays: HashSet::new(),
             active_arenas: HashSet::new(),
+            ref_enums: HashSet::new(),
+            ref_holding_vars: HashSet::new(),
+            var_decl_depth: HashMap::new(),
             local_borrows: HashMap::new(),
             loop_outer_owned: Vec::new(),
             fn_ret_types: HashMap::new(),
@@ -272,7 +278,15 @@ impl BorrowChecker {
                         ),
                     )
                 } else {
-                    ("E0402", format!("Overlapping {:?} borrow on `{}`", mode, place))
+                    let msg = if let Some(ref h) = a.holder {
+                        format!(
+                            "Overlapping {:?} borrow on `{}` (conflicts with active {:?} borrow held by `{}`)",
+                            mode, place, a.mode, h
+                        )
+                    } else {
+                        format!("Overlapping {:?} borrow on `{}`", mode, place)
+                    };
+                    ("E0402", msg)
                 };
                 let e = BorrowError {
                     code,
@@ -325,14 +339,142 @@ impl BorrowChecker {
         }
     }
 
+    fn ty_contains_borrow(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Slice { .. } | TypeExpr::StrSlice => true,
+            // Raw untyped `ptr`/`str` parses as `Ptr(U8)`; typed `&T` / `&mut T` (T != u8) are borrows.
+            TypeExpr::Ptr(inner) => !matches!(inner.as_ref(), TypeExpr::U8),
+            TypeExpr::Array { elem, .. } | TypeExpr::Matrix { elem, .. } => {
+                self.ty_contains_borrow(elem)
+            }
+            TypeExpr::Named(n) => self.ref_enums.contains(n),
+            TypeExpr::Generic { args, .. } => args.iter().any(|a| self.ty_contains_borrow(a)),
+            _ => false,
+        }
+    }
+
+    fn check_closure_no_mut_capture(&mut self, fn_name: &str, stmts: &[Stmt]) {
+        for s in stmts {
+            match s {
+                Stmt::Assign { target, .. } => {
+                    if let Expr::Field { base, field } = target {
+                        if matches!(base.as_ref(), Expr::Ident(n) if n == "self") {
+                            self.errors.push(BorrowError {
+                                code: "E0411",
+                                severity: "error",
+                                stage: "borrowck",
+                                symbol: field.clone(),
+                                message: format!(
+                                    "Closures capture by value and cannot mutate outer binding `{}` in `{}`",
+                                    field, fn_name
+                                ),
+                            });
+                        }
+                    }
+                }
+                Stmt::If { then_body, else_body, .. } => {
+                    self.check_closure_no_mut_capture(fn_name, then_body);
+                    self.check_closure_no_mut_capture(fn_name, else_body);
+                }
+                Stmt::While { body, .. }
+                | Stmt::Loop { body }
+                | Stmt::For { body, .. }
+                | Stmt::Unsafe(body)
+                | Stmt::Arena { body, .. } => {
+                    self.check_closure_no_mut_capture(fn_name, body);
+                }
+                Stmt::Match { arms, .. } => {
+                    for a in arms {
+                        self.check_closure_no_mut_capture(fn_name, &a.body);
+                    }
+                }
+                Stmt::Expr(Expr::MethodCall { receiver, method, .. }) => {
+                    if is_mutating_method(method) {
+                        if let Expr::Field { base, field } = receiver.as_ref() {
+                            if matches!(base.as_ref(), Expr::Ident(n) if n == "self") {
+                                self.errors.push(BorrowError {
+                                    code: "E0411",
+                                    severity: "error",
+                                    stage: "borrowck",
+                                    symbol: field.clone(),
+                                    message: format!(
+                                        "Closures capture by value and cannot mutate outer binding `{}` via `.{}()`",
+                                        field, method
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn check_program(&mut self, program: &Program) {
         self.struct_names = program.structs.iter().map(|s| s.name.clone()).collect();
         self.static_names = program.statics.iter().map(|s| s.name.clone()).collect();
+        self.ref_enums.clear();
+        for e in &program.enums {
+            let has_ref = e.variants.iter().any(|v| match &v.payload {
+                crate::VariantPayload::Tuple(ts) => ts.iter().any(|t| self.ty_contains_borrow(t)),
+                crate::VariantPayload::Struct(fs) => fs.iter().any(|f| self.ty_contains_borrow(&f.ty)),
+                crate::VariantPayload::Unit => false,
+            });
+            if has_ref {
+                self.ref_enums.insert(e.name.clone());
+            }
+        }
+
+        // E0409: Ban borrowed reference/slice fields in user structs (raw `ptr` stays allowed).
+        // E0410: Ban borrowed references held across `.await` in lowered `__Future_*` structs.
+        for s in &program.structs {
+            if s.name.starts_with("__Future_") {
+                for sf in &s.fields {
+                    if self.ty_contains_borrow(&sf.ty) {
+                        let fn_disp = s.name.strip_prefix("__Future_").unwrap_or(&s.name);
+                        self.errors.push(BorrowError {
+                            code: "E0410",
+                            severity: "error",
+                            stage: "borrowck",
+                            symbol: sf.name.clone(),
+                            message: format!(
+                                "`async fn {}` cannot hold borrowed reference `{}` across `.await`; pass owned values or `ArenaRef<T>`",
+                                fn_disp, sf.name
+                            ),
+                        });
+                    }
+                }
+                continue;
+            }
+            if s.name.starts_with("__Closure_") {
+                continue;
+            }
+            for sf in &s.fields {
+                if self.ty_contains_borrow(&sf.ty) {
+                    self.errors.push(BorrowError {
+                        code: "E0409",
+                        severity: "error",
+                        stage: "borrowck",
+                        symbol: sf.name.clone(),
+                        message: format!(
+                            "Struct `{}` cannot store borrowed reference field `{}`; store owned data, an `i64` index, or an `ArenaRef<T>`",
+                            s.name, sf.name
+                        ),
+                    });
+                }
+            }
+        }
+
         self.fn_ret_types.clear();
         for f in program.all_functions() {
             self.fn_ret_types.insert(f.name.clone(), f.ret_type.clone());
         }
         for f in program.all_functions() {
+            // E0411: Closures capture by value and cannot mutate outer bindings.
+            if f.name.starts_with("__Closure_") && f.name.ends_with("__call") {
+                self.check_closure_no_mut_capture(&f.name, &f.stmts);
+            }
             self.loans.clear();
             self.moved.clear();
             self.maybe_moved.clear();
@@ -341,6 +483,8 @@ impl BorrowChecker {
             self.fn_locals.clear();
             self.local_arrays.clear();
             self.active_arenas.clear();
+            self.ref_holding_vars.clear();
+            self.var_decl_depth.clear();
             self.local_borrows.clear();
             self.loop_outer_owned.clear();
             self.scope_depth = 0;
@@ -348,8 +492,12 @@ impl BorrowChecker {
             for (p, ty) in &f.params {
                 self.bind_owned(p);
                 self.param_names.insert(p.clone());
+                self.var_decl_depth.insert(p.clone(), 0);
                 if self.is_owned_struct_ty(ty) {
                     self.owned_structs.insert(p.clone());
+                }
+                if self.ty_contains_borrow(ty) {
+                    self.ref_holding_vars.insert(p.clone());
                 }
             }
             self.check_block(&f.stmts);
@@ -400,72 +548,107 @@ impl BorrowChecker {
         }
     }
 
-    fn extract_local_borrow(&self, expr: &Expr) -> Option<String> {
+    fn extract_local_borrows(&self, expr: &Expr) -> Vec<String> {
+        let mut out = Vec::new();
+        self.collect_local_borrows(expr, &mut out);
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn collect_local_borrows(&self, expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::Unary { op, operand } if *op == "&" || *op == "&mut" => {
+                if let Expr::Slice { .. } = operand.as_ref() {
+                    self.collect_local_borrows(operand, out);
+                    return;
+                }
                 if let Some(place) = borrow_place(operand) {
                     let root = root_var(&place);
                     if self.fn_locals.contains(root) {
-                        return Some(root.to_string());
+                        out.push(root.to_string());
                     }
                 }
-                None
             }
             Expr::Slice { base, .. } => {
                 if let Some(place) = borrow_place(base) {
                     let root = root_var(&place);
-                    if self.local_arrays.contains(root) {
-                        return Some(root.to_string());
+                    // Slicing an owned local borrows `root`; slicing a reference/slice view
+                    // reborrows its underlying origin(s) via `collect_local_borrows(base, out)`.
+                    if self.local_arrays.contains(root)
+                        || (self.fn_locals.contains(root) && !self.ref_holding_vars.contains(root))
+                    {
+                        out.push(root.to_string());
                     }
                 }
-                None
+                self.collect_local_borrows(base, out);
             }
-            Expr::Ident(v) => self.local_borrows.get(v).cloned(),
-            Expr::MethodCall { receiver, method, .. }
-                if matches!(method.as_str(), "as_str" | "as_slice" | "slice") =>
-            {
-                if let Some(place) = borrow_place(receiver) {
-                    let root = root_var(&place);
-                    if self.fn_locals.contains(root) {
-                        return Some(root.to_string());
-                    }
+            Expr::Ident(v) => {
+                if let Some(list) = self.local_borrows.get(v) {
+                    out.extend(list.iter().cloned());
                 }
-                None
             }
-            Expr::MethodCall { receiver, method, .. } if method == "alloc" => {
-                if let Some(place) = borrow_place(receiver) {
-                    let root = root_var(&place);
-                    if self.active_arenas.contains(root) {
-                        return Some(root.to_string());
+            Expr::MethodCall { receiver, method, args } => {
+                if matches!(method.as_str(), "as_str" | "as_slice" | "slice" | "as_cstr") {
+                    if let Some(place) = borrow_place(receiver) {
+                        let root = root_var(&place);
+                        if self.fn_locals.contains(root) {
+                            out.push(root.to_string());
+                        }
+                    }
+                    self.collect_local_borrows(receiver, out);
+                } else if method == "alloc" {
+                    if let Some(place) = borrow_place(receiver) {
+                        let root = root_var(&place);
+                        if self.active_arenas.contains(root) {
+                            out.push(root.to_string());
+                        }
+                    }
+                } else if self
+                    .fn_ret_types
+                    .get(method)
+                    .is_some_and(|rt| self.ty_contains_borrow(rt))
+                {
+                    if let Some(place) = borrow_place(receiver) {
+                        let root = root_var(&place);
+                        if self.fn_locals.contains(root) {
+                            out.push(root.to_string());
+                        }
+                    }
+                    self.collect_local_borrows(receiver, out);
+                    for (_, a) in args {
+                        self.collect_local_borrows(a, out);
                     }
                 }
-                None
+            }
+            Expr::Call { callee, args, .. } => {
+                let returns_borrow = self
+                    .fn_ret_types
+                    .get(callee)
+                    .is_some_and(|rt| self.ty_contains_borrow(rt));
+                if returns_borrow {
+                    for (_, a) in args {
+                        self.collect_local_borrows(a, out);
+                    }
+                }
             }
             Expr::Cast { expr: inner, .. } | Expr::Try(inner) | Expr::Await(inner) => {
-                self.extract_local_borrow(inner)
+                self.collect_local_borrows(inner, out);
             }
             Expr::StructLit { fields, .. } => {
                 for (_, v) in fields {
-                    if let Some(loc) = self.extract_local_borrow(v) {
-                        return Some(loc);
-                    }
+                    self.collect_local_borrows(v, out);
                 }
-                None
             }
             Expr::EnumLit { tuple_args, struct_fields, .. } => {
                 for a in tuple_args {
-                    if let Some(loc) = self.extract_local_borrow(a) {
-                        return Some(loc);
-                    }
+                    self.collect_local_borrows(a, out);
                 }
                 for (_, v) in struct_fields {
-                    if let Some(loc) = self.extract_local_borrow(v) {
-                        return Some(loc);
-                    }
+                    self.collect_local_borrows(v, out);
                 }
-                None
             }
-            _ => None,
+            _ => {}
         }
     }
 
@@ -588,10 +771,33 @@ impl BorrowChecker {
                         ty,
                         Some(TypeExpr::Array { .. } | TypeExpr::Matrix { .. })
                     ) || matches!(value, Expr::ArrayLit(_) | Expr::ArrayRepeat { .. });
-                    let borrowed_from = self.extract_local_borrow(value);
+                    let is_ref_val = ty.as_ref().is_some_and(|t| self.ty_contains_borrow(t))
+                        || matches!(value, Expr::Unary { op: "&" | "&mut", .. } | Expr::Slice { .. })
+                        || match value {
+                            Expr::Call { callee, .. } => self
+                                .fn_ret_types
+                                .get(callee)
+                                .is_some_and(|rt| self.ty_contains_borrow(rt)),
+                            Expr::MethodCall { method, .. } => {
+                                matches!(method.as_str(), "as_str" | "as_slice" | "slice" | "as_cstr")
+                                    || self
+                                        .fn_ret_types
+                                        .get(method)
+                                        .is_some_and(|rt| self.ty_contains_borrow(rt))
+                            }
+                            Expr::Ident(src) => self.ref_holding_vars.contains(src),
+                            _ => false,
+                        };
+                    let borrowed_from = self.extract_local_borrows(value);
                     self.maybe_move(value);
                     self.bind_owned(name);
                     self.fn_locals.insert(name.clone());
+                    self.var_decl_depth.insert(name.clone(), self.scope_depth);
+                    if is_ref_val {
+                        self.ref_holding_vars.insert(name.clone());
+                    } else {
+                        self.ref_holding_vars.remove(name);
+                    }
                     if is_array_val {
                         self.local_arrays.insert(name.clone());
                     } else {
@@ -602,12 +808,34 @@ impl BorrowChecker {
                     } else {
                         self.owned_structs.remove(name);
                     }
-                    if let Some(loc) = borrowed_from {
-                        self.local_borrows.insert(name.clone(), loc);
+                    if !borrowed_from.is_empty() {
+                        self.local_borrows.insert(name.clone(), borrowed_from.clone());
                     } else {
                         self.local_borrows.remove(name);
                     }
-                    if let Expr::Unary { op, operand } = value {
+                    let slice_spec = match value {
+                        Expr::Slice { base, start, end } => {
+                            let is_mut = matches!(ty, Some(TypeExpr::Slice { is_mut: true, .. }));
+                            Some((base.as_ref(), start.as_deref(), end.as_deref(), is_mut))
+                        }
+                        Expr::Unary { op, operand } if *op == "&" || *op == "&mut" => {
+                            if let Expr::Slice { base, start, end } = operand.as_ref() {
+                                let is_mut = *op == "&mut"
+                                    || matches!(ty, Some(TypeExpr::Slice { is_mut: true, .. }));
+                                Some((base.as_ref(), start.as_deref(), end.as_deref(), is_mut))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((base, start, end, is_mut)) = slice_spec {
+                        if let Some(place) = borrow_place(base) {
+                            let mode = if is_mut { RefMode::Exclusive } else { RefMode::Shared };
+                            let range = const_slice_range(start, end);
+                            let _ = self.borrow_with_holder(&place, range, mode, Some(name.clone()));
+                        }
+                    } else if let Expr::Unary { op, operand } = value {
                         if let Some(place) = borrow_place(operand) {
                             let mode = if *op == "&mut" {
                                 Some(RefMode::Exclusive)
@@ -636,10 +864,10 @@ impl BorrowChecker {
                                 );
                             }
                         }
-                    } else if let Expr::Slice { base, .. } = value {
-                        if let Some(place) = borrow_place(base) {
+                    } else if !borrowed_from.is_empty() {
+                        for orig in &borrowed_from {
                             let _ = self.borrow_with_holder(
-                                &place,
+                                orig,
                                 PlaceRange::Whole,
                                 RefMode::Shared,
                                 Some(name.clone()),
@@ -649,9 +877,11 @@ impl BorrowChecker {
                 }
                 Stmt::Assign { target, value, .. } => {
                     self.check_expr_borrows(value);
-                    if let Some(loc) = self.extract_local_borrow(value) {
+                    let origins = self.extract_local_borrows(value);
+                    if !origins.is_empty() {
                         if self.is_escape_target(target) {
                             let tlabel = borrow_place(target).unwrap_or_else(|| "<target>".into());
+                            let loc = &origins[0];
                             self.errors.push(BorrowError {
                                 code: "E0405",
                                 severity: "error",
@@ -662,9 +892,26 @@ impl BorrowChecker {
                                     loc, tlabel
                                 ),
                             });
-                        }
-                        if let Expr::Ident(n) = target {
-                            self.local_borrows.insert(n.clone(), loc);
+                        } else if let Expr::Ident(tname) = target {
+                            if let Some(&tdepth) = self.var_decl_depth.get(tname) {
+                                for loc in &origins {
+                                    if let Some(&odepth) = self.var_decl_depth.get(loc) {
+                                        if odepth > tdepth {
+                                            self.errors.push(BorrowError {
+                                                code: "E0404",
+                                                severity: "error",
+                                                stage: "borrowck",
+                                                symbol: loc.clone(),
+                                                message: format!(
+                                                    "Cannot assign borrow of `{}` (inner scope) into longer-lived binding `{}`",
+                                                    loc, tname
+                                                ),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            self.local_borrows.insert(tname.clone(), origins.clone());
                         }
                     } else if let Expr::Ident(n) = target {
                         self.local_borrows.remove(n);
@@ -764,7 +1011,7 @@ impl BorrowChecker {
                 }
                 Stmt::Return(Some(e)) => {
                     self.check_expr_borrows(e);
-                    if let Some(loc) = self.extract_local_borrow(e) {
+                    for loc in self.extract_local_borrows(e) {
                         self.errors.push(BorrowError {
                             code: "E0404",
                             severity: "error",
@@ -847,6 +1094,37 @@ impl BorrowChecker {
         match expr {
             Expr::Ident(n) => self.check_not_moved(n),
             Expr::Call { args, .. } => {
+                // E0408: Invariance check for calls passing `&mut <ref_slot>` alongside another borrow.
+                for (i, (_, a_slot)) in args.iter().enumerate() {
+                    if let Expr::Unary { op: "&mut", operand } = a_slot {
+                        if let Some(place) = borrow_place(operand) {
+                            let slot_root = root_var(&place);
+                            if self.ref_holding_vars.contains(slot_root) {
+                                let slot_depth = self.var_decl_depth.get(slot_root).copied().unwrap_or(0);
+                                for (j, (_, other)) in args.iter().enumerate() {
+                                    if i == j {
+                                        continue;
+                                    }
+                                    for orig in self.extract_local_borrows(other) {
+                                        let odepth = self.var_decl_depth.get(&orig).copied().unwrap_or(0);
+                                        if odepth > slot_depth {
+                                            self.errors.push(BorrowError {
+                                                code: "E0408",
+                                                severity: "error",
+                                                stage: "borrowck",
+                                                symbol: orig.clone(),
+                                                message: format!(
+                                                    "Cannot pass shorter-lived borrow of `{}` into call with mutable reference slot `{}` (invariance violation)",
+                                                    orig, slot_root
+                                                ),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 self.enter_scope();
                 for (_, a) in args {
                     self.check_call_arg_borrow(a);
@@ -855,29 +1133,7 @@ impl BorrowChecker {
             }
             Expr::MethodCall { receiver, method, args } => {
                 self.check_expr_borrows(receiver);
-                if matches!(
-                    method.as_str(),
-                    "push"
-                        | "push_str"
-                        | "push_byte"
-                        | "push_i64"
-                        | "push_bool"
-                        | "reserve"
-                        | "clear"
-                        | "pop"
-                        | "set"
-                        | "set_checked"
-                        | "insert"
-                        | "remove"
-                        | "grow"
-                        | "drop"
-                        | "reset"
-                        | "alloc"
-                        | "try_alloc"
-                        | "alloc_bytes"
-                        | "write_u8"
-                        | "write_u8_checked"
-                ) {
+                if is_mutating_method(method) {
                     if let Some(place) = borrow_place(receiver) {
                         if self.loans.iter().any(|l| places_conflict(&l.place, &place)) {
                             let code = if place_has_dyn_idx(&place) { "E0406" } else { "E0402" };
@@ -1007,6 +1263,48 @@ impl BorrowChecker {
 
     pub fn finish(self) -> Vec<BorrowError> {
         self.errors
+    }
+}
+
+fn is_mutating_method(method: &str) -> bool {
+    matches!(
+        method,
+        "push"
+            | "push_str"
+            | "push_byte"
+            | "push_i64"
+            | "push_bool"
+            | "reserve"
+            | "clear"
+            | "pop"
+            | "set"
+            | "set_checked"
+            | "insert"
+            | "remove"
+            | "grow"
+            | "drop"
+            | "reset"
+            | "alloc"
+            | "try_alloc"
+            | "alloc_bytes"
+            | "write_u8"
+            | "write_u8_checked"
+    )
+}
+
+fn const_slice_range(start: Option<&Expr>, end: Option<&Expr>) -> PlaceRange {
+    let s = match start {
+        None => Some(0usize),
+        Some(Expr::Int(n)) if *n >= 0 => Some(*n as usize),
+        _ => None,
+    };
+    let e = match end {
+        Some(Expr::Int(n)) if *n >= 0 => Some(*n as usize),
+        _ => None,
+    };
+    match (s, e) {
+        (Some(sv), Some(ev)) if ev >= sv => PlaceRange::Slice { start: sv, end: ev },
+        _ => PlaceRange::Whole,
     }
 }
 

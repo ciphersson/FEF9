@@ -57,6 +57,21 @@ fn arena_align_ptr(raw: ptr, align: i64) -> ptr
     return u64_to_ptr(aligned)
 }
 
+static mut ARENA_NEXT_ID: i64 = 1
+
+fn next_arena_id() -> u32
+    effects [no_alloc]
+{
+    unsafe {
+        let raw = atomic_add_i64(&mut ARENA_NEXT_ID, 1)
+        let mut id16 = (raw & 65535) as u32
+        if id16 == 0 {
+            id16 = 1
+        }
+        return id16 << 16
+    }
+}
+
 pub struct ArenaRef<T> {
     pub index: i32,
     pub gen: u32
@@ -84,7 +99,7 @@ impl<T> ArenaRef<T> {
     pub fn generation(&self) -> u32
         effects [no_alloc]
     {
-        return self.gen
+        return self.gen & 65535
     }
 }
 
@@ -94,6 +109,7 @@ pub struct Arena<T> {
     pub len: i64,
     pub cap: i64,
     pub gen: u32,
+    pub arena_tag: u32,
     pub align_bytes: i64,
     pub stride: i64
 }
@@ -116,6 +132,7 @@ impl<T> Arena<T> {
             len: 0,
             cap: 0,
             gen: 1,
+            arena_tag: next_arena_id() | 1,
             align_bytes: 16,
             stride: esz
         }
@@ -137,6 +154,7 @@ impl<T> Arena<T> {
             len: 0,
             cap: c,
             gen: 1,
+            arena_tag: next_arena_id() | 1,
             align_bytes: al,
             stride: esz
         }
@@ -161,6 +179,7 @@ impl<T> Arena<T> {
             len: 0,
             cap: c,
             gen: 1,
+            arena_tag: next_arena_id() | 1,
             align_bytes: align_bytes,
             stride: st
         }
@@ -199,7 +218,7 @@ impl<T> Arena<T> {
     pub fn is_valid(&self, h: ArenaRef<T>) -> bool
         effects [no_alloc]
     {
-        return h.gen != 0 && h.gen == self.gen && h.index >= 0 && (h.index as i64) < self.len
+        return h.gen != 0 && h.gen == self.arena_tag && h.index >= 0 && (h.index as i64) < self.len
     }
 
     pub fn slot_addr(&self, h: ArenaRef<T>) -> u64
@@ -261,7 +280,7 @@ impl<T> Arena<T> {
             }
         }
         self.len = idx + 1
-        return ArenaRef::<T> { index: idx as i32, gen: self.gen }
+        return ArenaRef::<T> { index: idx as i32, gen: self.arena_tag }
     }
 
     pub fn try_alloc(&mut self, val: T) -> Option<ArenaRef<T>>
@@ -280,7 +299,7 @@ impl<T> Arena<T> {
             }
         }
         self.len = idx + 1
-        return Some(ArenaRef::<T> { index: idx as i32, gen: self.gen })
+        return Some(ArenaRef::<T> { index: idx as i32, gen: self.arena_tag })
     }
 
     pub fn get(&self, h: ArenaRef<T>) -> Option<T>
@@ -374,9 +393,10 @@ impl<T> Arena<T> {
         }
         self.len = 0
         self.gen = self.gen + 1
-        if self.gen == 0 {
-            self.gen = 1
+        if (self.gen & 65535) == 0 {
+            self.gen = self.gen + 1
         }
+        self.arena_tag = (self.arena_tag & 4294901760) | (self.gen & 65535)
     }
 
     pub fn as_slice(&self) -> &[T]
@@ -428,6 +448,7 @@ pub struct ByteArena {
     pub cursor: i64,
     pub cap: i64,
     pub gen: u32,
+    pub arena_tag: u32,
     pub base_align: i64
 }
 
@@ -446,6 +467,7 @@ impl ByteArena {
             cursor: 0,
             cap: c,
             gen: 1,
+            arena_tag: next_arena_id() | 1,
             base_align: al
         }
     }
@@ -461,13 +483,13 @@ impl ByteArena {
             return None
         }
         self.cursor = aligned + size
-        return Some(ArenaBytes { offset: aligned, len: size, gen: self.gen })
+        return Some(ArenaBytes { offset: aligned, len: size, gen: self.arena_tag })
     }
 
     pub fn is_valid(&self, h: ArenaBytes) -> bool
         effects [no_alloc]
     {
-        return h.gen != 0 && h.gen == self.gen && h.offset >= 0 && h.len >= 0 && h.offset <= self.cursor && h.len <= self.cursor - h.offset
+        return h.gen != 0 && h.gen == self.arena_tag && h.offset >= 0 && h.len >= 0 && h.offset <= self.cursor && h.len <= self.cursor - h.offset
     }
 
     pub fn addr(&self, h: ArenaBytes) -> u64
@@ -548,9 +570,10 @@ impl ByteArena {
     {
         self.cursor = 0
         self.gen = self.gen + 1
-        if self.gen == 0 {
-            self.gen = 1
+        if (self.gen & 65535) == 0 {
+            self.gen = self.gen + 1
         }
+        self.arena_tag = (self.arena_tag & 4294901760) | (self.gen & 65535)
     }
 
     pub fn used(&self) -> i64

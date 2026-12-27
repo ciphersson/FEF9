@@ -6,13 +6,13 @@
   <img alt="FEF9 (Frank Edward Forrester 9000) Logo" src="assets/fef9-logo-light.png" width="380">
 </picture>
 
-# FEF9 `v1.2.0`
+# FEF9 `v1.2.1`
 
 **Experimental programming language derived from a joke prompt to create a language that mixes Fortran & JavaScript with Rust to make a totally new programming language that is...  Fast, safe, effect-checked, self-hosted systems programming language built for humans, bare metal, and AI agents.**
 
 *Fortran-class numerical throughput. Rust-class safety with zero manual lifetime annotations. Modern ergonomics. AI-native clarity.*
 
-[![Version](https://img.shields.io/badge/version-1.2.0-FFC107?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.1-FFC107?style=for-the-badge)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0D6EFD?style=for-the-badge)](LICENSE)
 [![LLVM 20](https://img.shields.io/badge/backend-LLVM%2020-262B31?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
 [![Self-Hosted](https://img.shields.io/badge/self--hosted-Stage--2%20fixed%20point-FF6B00?style=for-the-badge)](docs/COMPILER_ARCHITECTURE.md)
@@ -24,7 +24,7 @@
 [![DOOM Showcase](https://img.shields.io/badge/Screenshots%20%26%20Video-FEF9__DOOM9000-00B4D8?style=for-the-badge)](examples/FEF9_DOOM9000/)
 [![Download WinTask 9000](https://img.shields.io/badge/%E2%AC%87%20WinTask%209000-302.5%20KB%20EXE-2B9348?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_WinTask_9000/releases/FEF9_WinTask_9000.exe)
 
-[Quick Start](#quick-start) | [What's New in v1.2.0](#whats-new-in-v120-pure-fef9-core-upgrade) | [Showcase Downloads](#showcase-apps-ready-to-run-windows-exes) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
+[Quick Start](#quick-start) | [What's New in v1.2.1](#whats-new-in-v121-borrow-checker-adversarial-hardening) | [Showcase Downloads](#showcase-apps-ready-to-run-windows-exes) | [Benchmarks](#verified-benchmarks) | [Language Tour](#language-tour) | [Architecture](#architecture--self-hosting) | [Spec](spec/FEF9_SPEC_1.0.md) | [Docs](docs/)
 
 </div>
 
@@ -43,6 +43,18 @@
 | **FEF9 WinTask 9000 v2.1 PRO** | **302.5 KB** | [![Download WinTask](https://img.shields.io/badge/Download-302.5%20KB%20EXE-2B9348?style=for-the-badge)](https://github.com/ciphersson/FEF9/raw/refs/heads/main/examples/FEF9_WinTask_9000/releases/FEF9_WinTask_9000.exe) | Native Win32 Task Manager with live GPU/VRAM & up to 128 cores ([Showcase](examples/FEF9_WinTask_9000/)) |
 
 </div>
+
+---
+
+## What's New in `v1.2.1` (Borrow-Checker Adversarial Hardening)
+
+`v1.2.1` closes every soundness gap surfaced by the 42-file Borrow Checker Adversarial Test Suite ([`benchmarks/BORROW_ADVERSARIAL_RESULTS.md`](benchmarks/BORROW_ADVERSARIAL_RESULTS.md)) with **zero `<'a>` lifetime annotations**, **zero `--release` overhead for static checks**, and **`0` `COMPILES-UNSOUND`** results in safe code:
+
+- **Inter-Procedural Escape & Variance Checking (`E0404`, `E0405`, `E0408`):** Multi-origin provenance tracks borrows through function calls, `Option<&T>`, and reborrowed `&str` slices, blocking inner-scope escapes and variance traps (`&mut slot` + shorter-lived borrow).
+- **Zero Hidden Borrows (`E0409`, `E0410`, `E0411`):** Rejects borrowed reference/slice fields in user structs (`E0409`; raw `ptr` stays allowed and index-based parsers work cleanly), borrowed references across `.await` in `async fn` (`E0410`), and mutating captured outer bindings inside closures (`E0411`).
+- **Range-Accurate Mutable Slices (`E0402`):** Unwraps `&mut arr[a..b]` and tracks constant `PlaceRange::Slice` ranges so disjoint splits (`arr[0..2]` vs `arr[2..4]`) compile while overlapping splits (`arr[0..3]` vs `arr[2..4]`) fail with `E0402` naming the active conflicting holder.
+- **Packed 8-Byte Cross-Arena `ArenaRef` Protection (`[ARENA E0707]`):** Packs a non-zero 16-bit arena ID into the upper 16 bits of `gen` in `std/arena.fef9`, keeping `ArenaRef<T>` and `ArenaBytes` at **8 bytes** (`binary_trees_safe_arena`: `439.61 ms` median) while deterministically trapping cross-arena reuse (`rc=102`).
+- **Thread, FFI, Codegen & Frontend Fixes:** Rejects capturing closures passed to `fn(...)` pointers (`E0305`), requires `unsafe { ... }` for `ptr_to_u64(&...)` (`E0901`), lowers unit-only enums cleanly as `i64`, strips optional UTF-8 BOMs in the lexer, and makes `diag.rs` patch slicing char-boundary safe.
 
 ---
 
@@ -71,7 +83,7 @@
 3. **Modern Ergonomics:** Newline-terminated syntax (no trailing semicolons), generics + const generics + traits, algebraic enums with exhaustive `match`, `Option<T>` / `Result<T, E>` + `?`, owned `String` / `Vec<T>` / `HashMap<K, V>`, closures, `@json` reflection, and stackless `async fn` / `.await`.
 4. **Built for AI Agents & LLMs:** Explicit local effect contracts, one canonical syntax, structured JSON diagnostics, strict `unsafe`/`ffi` boundaries (`E0901`-`E0902`), and reproducible SHA-256 lockfiles (`E0903`, `E1003`).
 
-> **Self-hosted & verified:** FEF9 `v1.2.0` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 168 functions, `0` `unsafe { }` blocks across all 8 passes) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
+> **Self-hosted & verified:** FEF9 `v1.2.1` ships with **both** the Rust Stage-0 compiler (`fef9c/`) and a modular **100% pure-FEF9 Stage-2 compiler** (`compiler/`, 11 modules, 168 functions, `0` `unsafe { }` blocks across all 8 passes) proven through a triple-stage bootstrap (`Stage-0 -> Stage-1 -> Stage-2 -> Stage-3`) with bit-for-bit identical LLVM 20 IR (`SHA-256`).
 
 ---
 
@@ -150,7 +162,7 @@ pub pure fn square(x: i64) -> i64
 pub fn main() -> i32
     effects [io]
 {
-    println_str("Hello from FEF9 v1.2.0!")
+    println_str("Hello from FEF9 v1.2.1!")
     print_i64(square(7))
     return 0
 }
@@ -189,7 +201,7 @@ pub fn demo() -> i64
     v.push(10)
     v.push(32)
     let mut s = String::from("FEF9")
-    s.push_str(" v1.2.0")
+    s.push_str(" v1.2.1")
     return v.len() + s.len()
 }
 ```
@@ -262,19 +274,20 @@ flowchart LR
 
 Fixed-point hash verified on `compiler/main.fef9` (11 modules, 168 functions):
 ```text
-stage2.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
-stage3.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC602AD0B7C6F82E6D381
+stage2.ll: 1,045,073 bytes  SHA256=AD09A3626A7BCD4A5FD9CDE23AFE30B2F56C6B55B1C592A559468E2D39D94469
+stage3.ll: 1,045,073 bytes  SHA256=AD09A3626A7BCD4A5FD9CDE23AFE30B2F56C6B55B1C592A559468E2D39D94469
 ```
 
 ---
 
-## Feature & Verification Status (`v1.2.0`)
+## Feature & Verification Status (`v1.2.1`)
 
 | Area | Status |
 | --- | --- |
 | Formal Language Spec | [`spec/FEF9_SPEC_1.0.md`](spec/FEF9_SPEC_1.0.md) (Sections 1-7 + complete Diagnostic Code Registry) |
 | Conformance Suite | Stage-0 **`54/54`**, Stage-2 **`37/37`**, pure-FEF9 runner (`tools/fef9_conformance.fef9`, `1.20x` faster than Python) |
-| Integration, Native & Fuzz Tests | **`75/75`** integration tests, **`3`** zero-`unsafe` native `.fef9` `@test` suites (`tests/native/`), **`5,000/5,000`** fuzz inputs (0 panics) |
+| Borrow Adversarial Suite | **`42` `.fef9` tests**, **`0` `COMPILES-UNSOUND`** in safe code ([`benchmarks/BORROW_ADVERSARIAL_RESULTS.md`](benchmarks/BORROW_ADVERSARIAL_RESULTS.md)) |
+| Integration, Native & Fuzz Tests | **`76/76`** integration tests, **`3`** zero-`unsafe` native `.fef9` `@test` suites (`tests/native/`), **`5,000/5,000`** fuzz inputs (0 panics) |
 | Pure-FEF9 Core Toolchain (`tools/`) | 4 standalone zero-`unsafe`, zero-`extern "C"` binaries: `fef9_conformance`, `fef9_fmt_lint`, `fef9_pkg`, `fef9_lsp` (`135-209 KB`) |
 | Top-Level Pure-FEF9 Stdlib (`std/`) | **`21` `.fef9` modules** promoted out of `fef9c/std/`, including `std/json_derive.fef9` (`-594` lines of Rust) |
 | Stage-2 Compiler Safety | Portable `-march=x86-64` default + `--target-cpu=<CPU>`, `pre`/`post` contracts, `mod` visibility, **`0` `unsafe { }` blocks** across all 8 passes |
@@ -309,7 +322,7 @@ stage3.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC
 
 ## Roadmap
 
-- **Shipped (`v0.6.0` - `v1.2.0`):** Full core language, generics, algebraic enums, `Drop`, borrow checker, runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, conformance suite, Security Fix Plan Phases 1-7 + `v1.0.1` audit hardening, `std::arena`, runtime `CPUID`/`XGETBV` SIMD dispatch, dead-function DCE / `--profile-phases`, AI-first tooling (`3.20`-`3.22`), and the **Pure-FEF9 Core Upgrade (`4.1`-`4.7`: top-level `std/`, 4 standalone pure-FEF9 tools, Stage-2 `37/37` with `0` `unsafe` across 8 passes, 3 native `.fef9` test suites, triple-bootstrap CI/release workflows)**.
+- **Shipped (`v0.6.0` - `v1.2.1`):** Full core language, generics, algebraic enums, `Drop`, borrow checker (incl. `E0408`-`E0411` adversarial hardening & packed 8-byte cross-arena `ArenaRef`), runtime `--check-ub`, concurrency/async, OS/networking/crypto stdlib, Linux/macOS targets, LSP + VS Code extension, DWARF v5 / CodeView PDB debug info, package manager, Stage-2 self-hosted triple bootstrap, formal spec, conformance suite, Security Fix Plan Phases 1-7 + `v1.0.1` audit hardening, `std::arena`, runtime `CPUID`/`XGETBV` SIMD dispatch, dead-function DCE / `--profile-phases`, AI-first tooling (`3.20`-`3.22`), and the **Pure-FEF9 Core Upgrade (`4.1`-`4.7`)**.
 - **Next:** Security Phases 8 (Linux portability & CI) and 9 (benchmark fairness & equal-algorithm controls), remaining 17 Stage-2 conformance items (`37/54 -> 54/54`), and remaining AI-native milestones (`3.23`-`3.25`: fast link-free `check`/`test --fast`, formal `unsafe`/FFI boundary audit JSON, and public idiomatic corpus + eval suite).
 - **Future (Paused):** ForgeOS experimental operating system written 100% in FEF9 is intentionally paused while the FEF9 ecosystem and showcase applications mature.
 
@@ -326,11 +339,12 @@ stage3.ll: 1,045,073 bytes  SHA256=C35B33BA1031934505404AE60FA2D99F484F5AAF4DDFC
 ├── spec/                # Formal normative specification (FEF9_SPEC_1.0.md)
 ├── tests/conformance/   # Section-by-section conformance suite & Python runner
 ├── tests/native/        # Zero-unsafe pure-FEF9 @test suites (core, collections/arena, security)
+├── tests/borrow_adversarial/ # 42-file borrow-checker adversarial suite & runner
 ├── kernel/              # Bare-metal Raspberry Pi 4 kernel example, linker script, boot checklist
 ├── ide/vscode-fef9/     # VS Code extension & TextMate grammar
 ├── examples/            # Runnable examples incl. FEF9_DOOM9000 and FEF9_WinTask_9000
 ├── apps/weather_66434/  # Real desktop GUI weather app written in FEF9
-├── benchmarks/          # Suite 1: FEF9 vs C++ vs Rust
+├── benchmarks/          # Suite 1 (FEF9 vs C++ vs Rust), BORROW_ADVERSARIAL_RESULTS.md & report index
 ├── benchmark_unbiased/  # Suite 2: Unbiased 6-language benchmark suite & RESULTS.md
 ├── docs/                # In-depth user, compiler, stdlib, and AI guides
 ├── assets/              # Dual-theme logo assets

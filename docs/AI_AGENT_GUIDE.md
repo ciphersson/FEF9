@@ -2,11 +2,11 @@
 
 An **equal foundational goal** of FEF9 is to be the **preferred programming language for AIs, coding agents, and LLMs** alongside top-tier systems speed and safety.
 
-*(In `v1.2.0`, the compressed 2k-4k token `FEF9_LLM_SPEC.md`, `llms.txt`, single-patch `--format=json` repair hints, canonical `fmt`/`lint`, and standalone pure-FEF9 `tools/` (`fef9_conformance`, `fef9_fmt_lint`, `fef9_pkg`, `fef9_lsp`) are shipped. Remaining AI-native packages `3.23`-`3.25` cover fast link-free `test --fast`, formal boundary audit JSON, and the 50-100 task frontier model eval suite.)*
+*(In `v1.2.1`, the compressed 2k-4k token `FEF9_LLM_SPEC.md`, `llms.txt`, single-patch `--format=json` repair hints, canonical `fmt`/`lint`, standalone pure-FEF9 `tools/` (`fef9_conformance`, `fef9_fmt_lint`, `fef9_pkg`, `fef9_lsp`), and hardened `E0408`-`E0411` borrow-checker rules are shipped. Remaining AI-native packages `3.23`-`3.25` cover fast link-free `test --fast`, formal boundary audit JSON, and the 50-100 task frontier model eval suite.)*
 
 ---
 
-## 1. Why FEF9 Works Well for LLMs & Agents Today (`v1.2.0`)
+## 1. Why FEF9 Works Well for LLMs & Agents Today (`v1.2.1`)
 
 1. **Zero manual lifetimes (`E0401`):** Agents never waste turns fighting `<'a>` annotations or lifetime elision errors.
 2. **Local effect contracts:** Reading one function's `effects [...]` line tells an agent immediately whether it allocates, touches disk, spawns threads, uses the network, hits MMIO, or crosses FFI.

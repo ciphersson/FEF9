@@ -52,7 +52,13 @@ FEF9 passed with exit code `0`, `0` warnings, `check:exit=0`, `lint:exit=0`, `te
 
 ---
 
-## 4. Reproducing Benchmarks
+## 4. Borrow Checker Adversarial Suite (`v1.2.1`)
+
+See [`benchmarks/BORROW_ADVERSARIAL_RESULTS.md`](../benchmarks/BORROW_ADVERSARIAL_RESULTS.md) and [`benchmarks/README.md`](../benchmarks/README.md) for the complete 42-file borrow-checker adversarial suite (`0` `COMPILES-UNSOUND` in safe code).
+
+---
+
+## 5. Reproducing Benchmarks
 
 ```bash
 # Suite 1 (FEF9 vs C++ vs Rust)
