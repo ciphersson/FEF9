@@ -380,10 +380,16 @@ pub fn collect_sorted_entries(dir: &str, only_sec: bool, only_fef9: bool) -> Str
     return StrList { blob: blob, starts: starts, lens: lens }
 }
 
+pub fn is_win_path(p: &str) -> bool
+    effects [no_alloc]
+{
+    return str_contains(p, "\\") || (p.len >= 2 && p[1] == 58)
+}
+
 pub fn cmd_needs_outer_quote(compiler: &str) -> bool
     effects [no_alloc]
 {
-    return str_contains(compiler, "\\") || str_ends_with(compiler, ".exe") || str_contains(compiler, " ")
+    return is_win_path(compiler)
 }
 
 pub fn build_cmd_prefix(compiler: &str) -> String
@@ -391,12 +397,15 @@ pub fn build_cmd_prefix(compiler: &str) -> String
 {
     let mut cmd = String::with_capacity(compiler.len + 128)
     // On Windows cmd /c, wrap the full command in outer quotes when quoting the exe path.
+    // On Unix sh -c, use standard single-layer quoting.
     if cmd_needs_outer_quote(compiler) {
         cmd.push_str("\"\"")
         cmd.push_str(compiler)
         cmd.push_byte(34)
     } else {
+        cmd.push_byte(34)
         cmd.push_str(compiler)
+        cmd.push_byte(34)
     }
     return cmd
 }
@@ -449,9 +458,12 @@ pub fn run_case(
         let stem = basename_stem(file_path)
         let mut exe_name = String::from(stem)
         if is_stage2 {
-            exe_name.push_str("_s2.exe")
+            exe_name.push_str("_s2")
         } else {
-            exe_name.push_str("_s0.exe")
+            exe_name.push_str("_s0")
+        }
+        if is_win_path(compiler) {
+            exe_name.push_str(".exe")
         }
         let exe = join_path(tmp_dir, exe_name.as_str())
         let mut bcmd = build_cmd_prefix(compiler)
@@ -524,9 +536,12 @@ pub fn run_case(
         let stem = basename_stem(file_path)
         let mut exe_name = String::from(stem)
         if is_stage2 {
-            exe_name.push_str("_trap_s2.exe")
+            exe_name.push_str("_trap_s2")
         } else {
-            exe_name.push_str("_trap_s0.exe")
+            exe_name.push_str("_trap_s0")
+        }
+        if is_win_path(compiler) {
+            exe_name.push_str(".exe")
         }
         let exe = join_path(tmp_dir, exe_name.as_str())
         let mut bcmd = build_cmd_prefix(compiler)

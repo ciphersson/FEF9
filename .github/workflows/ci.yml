@@ -43,14 +43,24 @@ jobs:
           test -f ../std/json_derive.fef9
           test ! -d std
 
+      - name: Install tiktoken for LLM spec checks (Windows)
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: python -m pip install --quiet tiktoken
+
+      - name: Install tiktoken for LLM spec checks (Unix)
+        if: runner.os != 'Windows'
+        working-directory: .
+        run: python3 -m pip install --quiet --break-system-packages tiktoken || python3 -m pip install --quiet tiktoken
+
+      - name: Build release compiler
+        run: cargo build --release
+
       - name: Run fuzz smoke test (5,000 inputs)
         run: cargo test --test fuzz_smoke
 
       - name: Run integration test suite
         run: cargo test --test integration_tests
-
-      - name: Build release compiler
-        run: cargo build --release
 
       - name: Run UB verifier test suite (Windows)
         if: runner.os == 'Windows'
@@ -63,16 +73,12 @@ jobs:
       - name: Verify LLM spec token budget and snippets (Windows)
         if: runner.os == 'Windows'
         working-directory: .
-        run: |
-          python -m pip install --quiet tiktoken
-          python scripts/verify_llm_spec.py
+        run: python scripts/verify_llm_spec.py
 
       - name: Verify LLM spec token budget and snippets (Unix)
         if: runner.os != 'Windows'
         working-directory: .
-        run: |
-          python3 -m pip install --quiet tiktoken
-          python3 scripts/verify_llm_spec.py
+        run: python3 scripts/verify_llm_spec.py
 
       - name: Verify bare-metal AArch64 IR emission (Unix)
         if: runner.os != 'Windows'

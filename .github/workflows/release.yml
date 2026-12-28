@@ -152,11 +152,11 @@ jobs:
           TOOL_EXT: ${{ matrix.tool_ext }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $s0 = "fef9c\target\release\$BIN"
+          $s0 = "fef9c\target\release\$($env:BIN)"
           New-Item -ItemType Directory -Force -Path dist_tools | Out-Null
-          & $s0 build compiler\main.fef9 --release -o "dist_tools\$STAGE2_BIN"
+          & $s0 build compiler\main.fef9 --release -o "dist_tools\$($env:STAGE2_BIN)"
           foreach ($tool in @('fef9_conformance', 'fef9_fmt_lint', 'fef9_pkg', 'fef9_lsp')) {
-            & $s0 build "tools\$tool.fef9" --release -o "dist_tools\$tool$TOOL_EXT"
+            & $s0 build "tools\$tool.fef9" --release -o "dist_tools\$tool$($env:TOOL_EXT)"
           }
 
       - name: Build pure-FEF9 tools (Unix)
@@ -182,9 +182,9 @@ jobs:
           BIN: ${{ matrix.bin }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = "fef9-$TAG-$TARGET"
+          $stage = "fef9-$($env:TAG)-$($env:TARGET)"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "fef9c\target\release\$BIN" "$stage\$BIN"
+          Copy-Item "fef9c\target\release\$($env:BIN)" "$stage\$($env:BIN)"
           Copy-Item -Recurse "std" "$stage\std"
           Get-ChildItem "dist_tools" | Copy-Item -Destination $stage
           foreach ($doc in @('LICENSE', 'README.md', 'CHANGELOG.md', 'FEF9_LLM_SPEC.md', 'llms.txt')) {

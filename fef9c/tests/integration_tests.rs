@@ -17,6 +17,22 @@ use fef9c::frontend::{parse_file, parse_source};
 use fef9c::test_runner::TestRunner;
 use fef9c::typeck::TypeChecker;
 
+fn test_host_triple() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    }
+}
+
 #[test]
 fn frontend_parses_and_emits_llvm_ir() {
     let (prog, diags) = parse_source(
@@ -391,26 +407,28 @@ fn native_windows_weather_66434_gui_builds() {
     let f_errs = audit_program(&prog);
     assert!(f_errs.is_empty(), "weather ffi errors: {:?}", f_errs);
 
-    let tmp = std::env::temp_dir().join("fef9c_weather_gui_test");
-    let _ = fs::create_dir_all(&tmp);
-    let ir_path = tmp.join("weather_66434.ll");
-    let exe_path = tmp.join("weather_66434.exe");
-    fs::write(&ir_path, LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed).emit_program(&prog)).unwrap();
+    if cfg!(target_os = "windows") {
+        let tmp = std::env::temp_dir().join("fef9c_weather_gui_test");
+        let _ = fs::create_dir_all(&tmp);
+        let ir_path = tmp.join("weather_66434.ll");
+        let exe_path = tmp.join("weather_66434.exe");
+        fs::write(&ir_path, LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed).emit_program(&prog)).unwrap();
 
-    let cfg = BuildConfig {
-        ir_path,
-        output_bin: exe_path.clone(),
-        target_triple: "x86_64-pc-windows-msvc".into(),
-        mode: CompileMode::Managed,
-        release: true,
-        linker_script: None,
-        raw_bin_out: None,
-        extra_libs: vec!["user32".into(), "gdi32".into(), "dwmapi".into(), "kernel32".into()],
-        gui_subsystem: true,
-        debug_info: false,
-    };
-    build_native(&cfg).expect("weather_66434 GUI build_native failed");
-    assert!(fs::metadata(&exe_path).unwrap().len() > 10_000);
+        let cfg = BuildConfig {
+            ir_path,
+            output_bin: exe_path.clone(),
+            target_triple: "x86_64-pc-windows-msvc".into(),
+            mode: CompileMode::Managed,
+            release: true,
+            linker_script: None,
+            raw_bin_out: None,
+            extra_libs: vec!["user32".into(), "gdi32".into(), "dwmapi".into(), "kernel32".into()],
+            gui_subsystem: true,
+            debug_info: false,
+        };
+        build_native(&cfg).expect("weather_66434 GUI build_native failed");
+        assert!(fs::metadata(&exe_path).unwrap().len() > 10_000);
+    }
 }
 
 #[test]
@@ -549,7 +567,7 @@ fn compile_and_run_fef9_tmp(tag: &str, src: &str, check_ub: bool, release: bool)
     let _ = fs::create_dir_all(&tmp);
     let src_path = tmp.join("test.fef9");
     let ir_path = tmp.join("test.ll");
-    let exe_path = tmp.join("test.exe");
+    let exe_path = tmp.join(if cfg!(windows) { "test.exe" } else { "test_bin" });
     fs::write(&src_path, src).unwrap();
     let (prog, diags) = parse_file(&src_path).expect("parse_file");
     assert!(diags.iter().all(|d| d.severity != "error"), "parse diags={:?}", diags);
@@ -560,14 +578,15 @@ fn compile_and_run_fef9_tmp(tag: &str, src: &str, check_ub: bool, release: bool)
     let ferrs = audit_program(&prog);
     assert!(ferrs.is_empty(), "ffi errs={:?}", ferrs);
 
-    let ir = LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed)
+    let host_triple = test_host_triple();
+    let ir = LlvmEmitter::new(host_triple, CompileMode::Managed)
         .with_ub_checks(check_ub)
         .emit_program(&prog);
     fs::write(&ir_path, ir).unwrap();
     let cfg = BuildConfig {
         ir_path,
         output_bin: exe_path.clone(),
-        target_triple: "x86_64-pc-windows-msvc".into(),
+        target_triple: host_triple.into(),
         mode: CompileMode::Managed,
         release,
         linker_script: None,
@@ -3273,66 +3292,74 @@ fn debuginfo_codeview_pdb_lldb_and_dwarf5_linux_and_bare_metal() {
     assert!(win_ir.contains(", !dbg !"), "missing per-instruction !dbg locations");
     assert!(win_ir.contains("!\"CodeView\", i32 1"), "missing CodeView flag");
 
-    let win_ll = tmp.join("dbg_demo.ll");
-    let win_exe = tmp.join("dbg_demo.exe");
-    let win_pdb = tmp.join("dbg_demo.pdb");
-    fs::write(&win_ll, &win_ir).unwrap();
-    build_native(&BuildConfig {
-        ir_path: win_ll,
-        output_bin: win_exe.clone(),
-        target_triple: "x86_64-pc-windows-msvc".into(),
-        mode: CompileMode::Managed,
-        release: false,
-        linker_script: None,
-        raw_bin_out: None,
-        extra_libs: vec![],
-        gui_subsystem: false,
-        debug_info: true,
-    })
-    .expect("build dbg_demo.exe with CodeView PDB");
+    if cfg!(target_os = "windows") {
+        let win_ll = tmp.join("dbg_demo.ll");
+        let win_exe = tmp.join("dbg_demo.exe");
+        let win_pdb = tmp.join("dbg_demo.pdb");
+        fs::write(&win_ll, &win_ir).unwrap();
+        build_native(&BuildConfig {
+            ir_path: win_ll,
+            output_bin: win_exe.clone(),
+            target_triple: "x86_64-pc-windows-msvc".into(),
+            mode: CompileMode::Managed,
+            release: false,
+            linker_script: None,
+            raw_bin_out: None,
+            extra_libs: vec![],
+            gui_subsystem: false,
+            debug_info: true,
+        })
+        .expect("build dbg_demo.exe with CodeView PDB");
 
-    let run_out = Command::new(&win_exe).output().expect("run dbg_demo.exe");
-    assert!(run_out.status.success(), "dbg_demo.exe failed: {:?}", run_out);
-    // 10 + 20 + 0 + 1 + 2 + (3*2) + (4*2) = 47
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "47");
-    assert!(win_pdb.exists(), "expected PDB at {}", win_pdb.display());
+        let run_out = Command::new(&win_exe).output().expect("run dbg_demo.exe");
+        assert!(run_out.status.success(), "dbg_demo.exe failed: {:?}", run_out);
+        // 10 + 20 + 0 + 1 + 2 + (3*2) + (4*2) = 47
+        assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "47");
+        assert!(win_pdb.exists(), "expected PDB at {}", win_pdb.display());
 
-    let pdbutil = find_llvm_tool("llvm-pdbutil");
-    let pdb_dump = Command::new(&pdbutil)
-        .args(["dump", "-symbols"])
-        .arg(&win_pdb)
-        .output()
-        .expect("invoke llvm-pdbutil");
-    assert!(pdb_dump.status.success(), "llvm-pdbutil failed");
-    let pdb_txt = String::from_utf8_lossy(&pdb_dump.stdout);
-    for needle in ["`compute_sum`", "`main`", "`acc`", "`p`", "`n`"] {
-        assert!(pdb_txt.contains(needle), "missing {} in PDB symbol stream", needle);
-    }
-
-    let lldb = find_llvm_tool("lldb");
-    if lldb.exists() {
-        let lldb_out = Command::new(&lldb)
-            .env("LLDB_USE_NATIVE_PDB_READER", "1")
-            .args([
-                "--batch",
-                "-o", "b compute_sum",
-                "-o", "run",
-                "-o", "bt",
-                "-o", "frame variable n",
-                "-o", "continue",
-            ])
-            .arg(&win_exe)
+        let pdbutil = find_llvm_tool("llvm-pdbutil");
+        let pdb_dump = Command::new(&pdbutil)
+            .args(["dump", "-symbols"])
+            .arg(&win_pdb)
             .output()
-            .expect("invoke lldb");
-        let lldb_txt = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&lldb_out.stdout),
-            String::from_utf8_lossy(&lldb_out.stderr)
-        );
-        assert!(lldb_out.status.success(), "lldb failed:\n{}", lldb_txt);
-        assert!(lldb_txt.contains("compute_sum"), "lldb bt missing compute_sum:\n{}", lldb_txt);
-        assert!(lldb_txt.contains("dbg_demo.fef9"), "lldb missing source filename:\n{}", lldb_txt);
-        assert!(lldb_txt.contains("n = 5"), "lldb missing local variable n = 5:\n{}", lldb_txt);
+            .expect("invoke llvm-pdbutil");
+        assert!(pdb_dump.status.success(), "llvm-pdbutil failed");
+        let pdb_txt = String::from_utf8_lossy(&pdb_dump.stdout);
+        for needle in ["`compute_sum`", "`main`", "`acc`", "`p`", "`n`"] {
+            assert!(pdb_txt.contains(needle), "missing {} in PDB symbol stream", needle);
+        }
+
+        let lldb = find_llvm_tool("lldb");
+        let lldb_usable = lldb.exists()
+            && Command::new(&lldb)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+        if lldb_usable {
+            let lldb_out = Command::new(&lldb)
+                .env("LLDB_USE_NATIVE_PDB_READER", "1")
+                .args([
+                    "--batch",
+                    "-o", "b compute_sum",
+                    "-o", "run",
+                    "-o", "bt",
+                    "-o", "frame variable n",
+                    "-o", "continue",
+                ])
+                .arg(&win_exe)
+                .output()
+                .expect("invoke lldb");
+            let lldb_txt = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&lldb_out.stdout),
+                String::from_utf8_lossy(&lldb_out.stderr)
+            );
+            assert!(lldb_out.status.success(), "lldb failed:\n{}", lldb_txt);
+            assert!(lldb_txt.contains("compute_sum"), "lldb bt missing compute_sum:\n{}", lldb_txt);
+            assert!(lldb_txt.contains("dbg_demo.fef9"), "lldb missing source filename:\n{}", lldb_txt);
+            assert!(lldb_txt.contains("n = 5"), "lldb missing local variable n = 5:\n{}", lldb_txt);
+        }
     }
 
     // 2. Linux DWARF v5 verification
@@ -3813,7 +3840,11 @@ fn conformance_suite_spec_1_0_stage0_and_stage2() {
     let root = manifest_dir.parent().unwrap();
     let spec_path = root.join("spec/FEF9_SPEC_1.0.md");
     let runner_py = root.join("tests/conformance/run_conformance.py");
-    let stage0_exe = manifest_dir.join("target/release/fef9c.exe");
+    let rel_stage0 = manifest_dir.join("target/release").join(if cfg!(windows) {
+        "fef9c.exe"
+    } else {
+        "fef9c"
+    });
     assert!(spec_path.exists(), "missing spec/FEF9_SPEC_1.0.md");
     assert!(runner_py.exists(), "missing tests/conformance/run_conformance.py");
 
@@ -3821,43 +3852,66 @@ fn conformance_suite_spec_1_0_stage0_and_stage2() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
 
-    // Ensure Stage-0 release binary exists and build a fresh Stage-2 self-hosted compiler
-    let cargo_st = Command::new("cargo")
-        .args(["build", "--release"])
-        .current_dir(manifest_dir)
-        .status()
-        .expect("cargo build --release");
-    assert!(cargo_st.success(), "cargo build --release failed");
+    // Ensure Stage-0 release binary exists
+    if !rel_stage0.exists() {
+        let cargo_st = Command::new("cargo")
+            .args(["build", "--release"])
+            .current_dir(manifest_dir)
+            .status()
+            .expect("cargo build --release");
+        assert!(cargo_st.success(), "cargo build --release failed");
+    }
+    let stage0_exe = if rel_stage0.exists() {
+        rel_stage0
+    } else {
+        Path::new(env!("CARGO_BIN_EXE_fef9c")).to_path_buf()
+    };
 
-    let comp_entry = root.join("compiler/main.fef9");
-    let s1_exe = tmp.join("fef9c_stage1.exe");
-    let s2_exe = tmp.join("fef9c_stage2.exe");
-    let st1 = Command::new(&stage0_exe)
-        .args(["build", comp_entry.to_str().unwrap(), "--release", "-o", s1_exe.to_str().unwrap()])
-        .output()
-        .expect("stage0 build stage1");
-    assert!(st1.status.success(), "stage1 build failed: {}", String::from_utf8_lossy(&st1.stderr));
-    let st2 = Command::new(&s1_exe)
-        .args(["build", comp_entry.to_str().unwrap(), "--release", "-o", s2_exe.to_str().unwrap()])
-        .output()
-        .expect("stage1 build stage2");
-    assert!(st2.status.success(), "stage2 build failed: {}", String::from_utf8_lossy(&st2.stderr));
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
 
-    // 1. Run full conformance suite against both Stage-0 and Stage-2
-    let py_out = Command::new("python")
-        .args([
-            runner_py.to_str().unwrap(),
-            "--stage0",
-            stage0_exe.to_str().unwrap(),
-            "--stage2",
-            s2_exe.to_str().unwrap(),
-        ])
-        .output()
-        .expect("run run_conformance.py");
-    let py_txt = format!("{}{}", String::from_utf8_lossy(&py_out.stdout), String::from_utf8_lossy(&py_out.stderr));
-    assert!(py_out.status.success(), "conformance suite failed:\n{}", py_txt);
-    assert!(py_txt.contains("TOTAL Stage-0: passed=54, failed=0"), "unexpected Stage-0 summary:\n{}", py_txt);
-    assert!(py_txt.contains("TOTAL Stage-2: passed=37, failed=0"), "unexpected Stage-2 summary:\n{}", py_txt);
+    // 1. Run full conformance suite against Stage-0 on all OSes; also Stage-2 on Windows
+    if cfg!(target_os = "windows") {
+        let comp_entry = root.join("compiler/main.fef9");
+        let s1_exe = tmp.join("fef9c_stage1.exe");
+        let s2_exe = tmp.join("fef9c_stage2.exe");
+        let st1 = Command::new(&stage0_exe)
+            .args(["build", comp_entry.to_str().unwrap(), "--release", "-o", s1_exe.to_str().unwrap()])
+            .output()
+            .expect("stage0 build stage1");
+        assert!(st1.status.success(), "stage1 build failed: {}", String::from_utf8_lossy(&st1.stderr));
+        let st2 = Command::new(&s1_exe)
+            .args(["build", comp_entry.to_str().unwrap(), "--release", "-o", s2_exe.to_str().unwrap()])
+            .output()
+            .expect("stage1 build stage2");
+        assert!(st2.status.success(), "stage2 build failed: {}", String::from_utf8_lossy(&st2.stderr));
+
+        let py_out = Command::new(py_bin)
+            .args([
+                runner_py.to_str().unwrap(),
+                "--stage0",
+                stage0_exe.to_str().unwrap(),
+                "--stage2",
+                s2_exe.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run run_conformance.py");
+        let py_txt = format!("{}{}", String::from_utf8_lossy(&py_out.stdout), String::from_utf8_lossy(&py_out.stderr));
+        assert!(py_out.status.success(), "conformance suite failed:\n{}", py_txt);
+        assert!(py_txt.contains("TOTAL Stage-0: passed=54, failed=0"), "unexpected Stage-0 summary:\n{}", py_txt);
+        assert!(py_txt.contains("TOTAL Stage-2: passed=37, failed=0"), "unexpected Stage-2 summary:\n{}", py_txt);
+    } else {
+        let py_out = Command::new(py_bin)
+            .args([
+                runner_py.to_str().unwrap(),
+                "--stage0",
+                stage0_exe.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run run_conformance.py");
+        let py_txt = format!("{}{}", String::from_utf8_lossy(&py_out.stdout), String::from_utf8_lossy(&py_out.stderr));
+        assert!(py_out.status.success(), "conformance suite failed:\n{}", py_txt);
+        assert!(py_txt.contains("TOTAL Stage-0: passed=54, failed=0"), "unexpected Stage-0 summary:\n{}", py_txt);
+    }
 
     // 2. Verify remaining non-single-file diagnostic codes programmatically
     let mut covered: HashSet<&'static str> = [
@@ -4030,8 +4084,10 @@ fn llm_spec_320_token_budget_and_all_snippets_compile_cleanly() {
 
     let python = if cfg!(windows) && Path::new(r"C:\Python312\python.exe").exists() {
         r"C:\Python312\python.exe"
-    } else {
+    } else if cfg!(windows) {
         "python"
+    } else {
+        "python3"
     };
 
     let out = Command::new(python)
@@ -6823,8 +6879,16 @@ fn pure_fef9_46_47_zero_unsafe_passes_top_level_std_and_workflows() {
 fn borrow_adversarial_suite_all_soundness_holes_closed() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent().expect("repo root");
-    let compiler = manifest_dir.join("target/release/fef9c.exe");
-    assert!(compiler.exists(), "release compiler missing: {}", compiler.display());
+    let rel_compiler = manifest_dir.join("target/release").join(if cfg!(windows) {
+        "fef9c.exe"
+    } else {
+        "fef9c"
+    });
+    let compiler = if rel_compiler.exists() {
+        rel_compiler
+    } else {
+        std::path::PathBuf::from(env!("CARGO_BIN_EXE_fef9c"))
+    };
     let suite = root.join("tests/borrow_adversarial");
     let tmp = root.join(".tmp_adv_reg");
     let _ = fs::remove_dir_all(&tmp);
@@ -6880,7 +6944,7 @@ fn borrow_adversarial_suite_all_soundness_holes_closed() {
         ("t13a_interior_mutability.fef9", "10\n20"),
     ];
     for &(fname, expected) in must_pass {
-        let exe = tmp.join(format!("{}.exe", fname));
+        let exe = tmp.join(if cfg!(windows) { format!("{}.exe", fname) } else { format!("{}.bin", fname) });
         let bld = Command::new(&compiler)
             .args(["build", suite.join(fname).to_str().unwrap(), "--release", "-o", exe.to_str().unwrap()])
             .output()
@@ -6894,7 +6958,7 @@ fn borrow_adversarial_suite_all_soundness_holes_closed() {
 
     // Cross-arena handle reuse and post-reset handle reuse must trap deterministically with [ARENA E0707] (rc=102).
     for fname in ["t11b_arena_ref_escape.fef9", "t11b_arena_reset_trap.fef9"] {
-        let exe = tmp.join(format!("{}.exe", fname));
+        let exe = tmp.join(if cfg!(windows) { format!("{}.exe", fname) } else { format!("{}.bin", fname) });
         let bld = Command::new(&compiler)
             .args(["build", suite.join(fname).to_str().unwrap(), "--release", "-o", exe.to_str().unwrap()])
             .output()
