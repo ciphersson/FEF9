@@ -2166,7 +2166,7 @@ pub fn main() -> i32
 
     // 3. std::fs: streaming 10 MB write, flush, Drop close, open, seek 5MB, read back, read_dir, remove_file
     let mut fpath = String::from(td.as_str())
-    fpath.push_str("fef9_os_10mb_test.bin")
+    fpath.push_str("__SEP__fef9_os_10mb_test.bin")
     let chunk_sz: i64 = 65536
     let chunk = alloc_bytes(chunk_sz)
     unsafe {
@@ -2230,7 +2230,7 @@ pub fn main() -> i32
     free_bytes(chunk)
 
     // 4. std::process: run child command and capture stdout
-    let out = run_command("cmd /C echo fef9_child_ok")
+    let out = run_command("__ECHO_CMD__")
     if out.exit_code == 0 && out.stdout.len() >= 13 { print_i64(1) } else { print_i64(0) }
 
     // 5. std::rand: OS CSPRNG (BCryptGenRandom) entropy + range check
@@ -2248,7 +2248,10 @@ pub fn main() -> i32
     return 0
 }
 "#;
-    let (code, out) = compile_and_run_fef9_tmp("os_essentials", src, false, false);
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    let echo_cmd = if cfg!(windows) { "cmd /C echo fef9_child_ok" } else { "echo fef9_child_ok" };
+    let src_resolved = src.replace("__SEP__", sep).replace("__ECHO_CMD__", echo_cmd);
+    let (code, out) = compile_and_run_fef9_tmp("os_essentials", &src_resolved, false, false);
     assert_eq!(code, 0, "out={}", out);
     // WriteFile(stdout) flushes immediately before CRT printf buffers drain on exit when piped
     assert!(out.contains("IO_OK"), "missing IO_OK in:\n{}", out);
