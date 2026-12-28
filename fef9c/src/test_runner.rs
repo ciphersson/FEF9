@@ -217,9 +217,26 @@ impl TestRunner {
         let tmp_dir = std::env::temp_dir().join("fef9c_batched_tests");
         let _ = fs::create_dir_all(&tmp_dir);
         let ir_path = tmp_dir.join(format!("{}_harness.ll", stem));
-        let exe_path = tmp_dir.join(format!("{}_harness.exe", stem));
+        let exe_path = tmp_dir.join(if cfg!(windows) {
+            format!("{}_harness.exe", stem)
+        } else {
+            format!("{}_harness", stem)
+        });
+        let host_triple = if cfg!(target_os = "windows") {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "aarch64-apple-darwin"
+            } else {
+                "x86_64-apple-darwin"
+            }
+        } else if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
 
-        let ir = LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed)
+        let ir = LlvmEmitter::new(host_triple, CompileMode::Managed)
             .with_ub_checks(self.check_ub)
             .emit_program(&harness_prog);
         fs::write(&ir_path, &ir).map_err(|e| e.to_string())?;
@@ -227,7 +244,7 @@ impl TestRunner {
         let cfg = BuildConfig {
             ir_path,
             output_bin: exe_path.clone(),
-            target_triple: "x86_64-pc-windows-msvc".into(),
+            target_triple: host_triple.into(),
             mode: CompileMode::Managed,
             release: false,
             linker_script: None,

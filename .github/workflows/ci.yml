@@ -33,8 +33,9 @@ jobs:
       - name: Check LLVM/Clang (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install llvm || true
+          brew install llvm lld || true
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
       - name: Verify top-level std/ layout
         shell: bash

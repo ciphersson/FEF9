@@ -7851,10 +7851,80 @@ done:
   ret ptr %out_buf
 }"#
         } else {
-            r#"define internal ptr @__fef9_env_args_raw() nounwind {
+            r#"declare ptr @_NSGetArgc()
+declare ptr @_NSGetArgv()
+
+define internal ptr @__fef9_env_args_raw() nounwind {
 entry:
-  %buf = call ptr @calloc(i64 1, i64 16)
-  ret ptr %buf
+  %buf_slot = alloca ptr, align 8
+  %cap_slot = alloca i64, align 8
+  %len_slot = alloca i64, align 8
+  %i_slot = alloca i64, align 8
+  %argc_p = call ptr @_NSGetArgc()
+  %argc32 = load i32, ptr %argc_p, align 4
+  %argc = sext i32 %argc32 to i64
+  %argv_pp = call ptr @_NSGetArgv()
+  %argv = load ptr, ptr %argv_pp, align 8
+  %init_buf = call ptr @calloc(i64 1, i64 4096)
+  store ptr %init_buf, ptr %buf_slot, align 8
+  store i64 4096, ptr %cap_slot, align 8
+  store i64 0, ptr %len_slot, align 8
+  store i64 0, ptr %i_slot, align 8
+  br label %loop_hdr
+loop_hdr:
+  %i = load i64, ptr %i_slot, align 8
+  %more = icmp slt i64 %i, %argc
+  br i1 %more, label %loop_body, label %done
+loop_body:
+  %arg_pp = getelementptr inbounds ptr, ptr %argv, i64 %i
+  %arg_p = load ptr, ptr %arg_pp, align 8
+  %arg_len = call i64 @strlen(ptr %arg_p)
+  %need_add = add i64 %arg_len, 4
+  %clen = load i64, ptr %len_slot, align 8
+  %req_cap = add i64 %clen, %need_add
+  br label %ensure_cap
+ensure_cap:
+  %cur_cap = load i64, ptr %cap_slot, align 8
+  %too_small = icmp uge i64 %req_cap, %cur_cap
+  br i1 %too_small, label %grow, label %append
+grow:
+  %ncap = mul i64 %cur_cap, 2
+  %ob = load ptr, ptr %buf_slot, align 8
+  %nb = call ptr @realloc(ptr %ob, i64 %ncap)
+  store ptr %nb, ptr %buf_slot, align 8
+  store i64 %ncap, ptr %cap_slot, align 8
+  br label %ensure_cap
+append:
+  %cbuf = load ptr, ptr %buf_slot, align 8
+  %pos0 = load i64, ptr %len_slot, align 8
+  %has_prev = icmp sgt i64 %i, 0
+  br i1 %has_prev, label %put_sp, label %put_q1
+put_sp:
+  %sp_p = getelementptr inbounds i8, ptr %cbuf, i64 %pos0
+  store i8 32, ptr %sp_p, align 1
+  %pos1 = add i64 %pos0, 1
+  store i64 %pos1, ptr %len_slot, align 8
+  br label %put_q1
+put_q1:
+  %pq1 = load i64, ptr %len_slot, align 8
+  %q1p = getelementptr inbounds i8, ptr %cbuf, i64 %pq1
+  store i8 34, ptr %q1p, align 1
+  %pq2 = add i64 %pq1, 1
+  %dst = getelementptr inbounds i8, ptr %cbuf, i64 %pq2
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %arg_p, i64 %arg_len, i1 false)
+  %pq3 = add i64 %pq2, %arg_len
+  %q2p = getelementptr inbounds i8, ptr %cbuf, i64 %pq3
+  store i8 34, ptr %q2p, align 1
+  %pq4 = add i64 %pq3, 1
+  %z_p = getelementptr inbounds i8, ptr %cbuf, i64 %pq4
+  store i8 0, ptr %z_p, align 1
+  store i64 %pq4, ptr %len_slot, align 8
+  %next_i = add i64 %i, 1
+  store i64 %next_i, ptr %i_slot, align 8
+  br label %loop_hdr
+done:
+  %out_buf = load ptr, ptr %buf_slot, align 8
+  ret ptr %out_buf
 }"#
         };
         format!(

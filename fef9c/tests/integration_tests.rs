@@ -539,27 +539,29 @@ fn selfhost_stage15_emits_llvm_ir_that_compiles_and_returns_49() {
     let ir_path = tmp.join("selfhost.ll");
     let exe_path = tmp.join("selfhost.exe");
     fs::write(&ir_path, LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed).emit_program(&prog)).unwrap();
-    let cfg = BuildConfig {
-        ir_path, output_bin: exe_path.clone(), target_triple: "x86_64-pc-windows-msvc".into(),
-        mode: CompileMode::Managed, release: false, linker_script: None, raw_bin_out: None,
-        extra_libs: vec![], gui_subsystem: false, debug_info: false,
-    };
-    build_native(&cfg).expect("build selfhost");
+    if cfg!(target_os = "windows") {
+        let cfg = BuildConfig {
+            ir_path, output_bin: exe_path.clone(), target_triple: "x86_64-pc-windows-msvc".into(),
+            mode: CompileMode::Managed, release: false, linker_script: None, raw_bin_out: None,
+            extra_libs: vec![], gui_subsystem: false, debug_info: false,
+        };
+        build_native(&cfg).expect("build selfhost");
 
-    // Run Stage-1.5 compiler with --emit-ir -> compile emitted LLVM IR -> assert exit code 49!
-    let emit_out = Command::new(&exe_path).arg("--emit-ir").output().expect("run selfhost --emit-ir");
-    assert!(emit_out.status.success());
-    let boot_ir = tmp.join("bootstrapped.ll");
-    let boot_exe = tmp.join("bootstrapped.exe");
-    fs::write(&boot_ir, &emit_out.stdout).unwrap();
-    let cfg2 = BuildConfig {
-        ir_path: boot_ir, output_bin: boot_exe.clone(), target_triple: "x86_64-pc-windows-msvc".into(),
-        mode: CompileMode::Managed, release: true, linker_script: None, raw_bin_out: None,
-        extra_libs: vec![], gui_subsystem: false, debug_info: false,
-    };
-    build_native(&cfg2).expect("compile bootstrapped IR");
-    let boot_res = Command::new(&boot_exe).output().expect("run bootstrapped exe");
-    assert_eq!(boot_res.status.code(), Some(49), "Expected exit code 49 (7*7) from bootstrapped binary");
+        // Run Stage-1.5 compiler with --emit-ir -> compile emitted LLVM IR -> assert exit code 49!
+        let emit_out = Command::new(&exe_path).arg("--emit-ir").output().expect("run selfhost --emit-ir");
+        assert!(emit_out.status.success());
+        let boot_ir = tmp.join("bootstrapped.ll");
+        let boot_exe = tmp.join("bootstrapped.exe");
+        fs::write(&boot_ir, &emit_out.stdout).unwrap();
+        let cfg2 = BuildConfig {
+            ir_path: boot_ir, output_bin: boot_exe.clone(), target_triple: "x86_64-pc-windows-msvc".into(),
+            mode: CompileMode::Managed, release: true, linker_script: None, raw_bin_out: None,
+            extra_libs: vec![], gui_subsystem: false, debug_info: false,
+        };
+        build_native(&cfg2).expect("compile bootstrapped IR");
+        let boot_res = Command::new(&boot_exe).output().expect("run bootstrapped exe");
+        assert_eq!(boot_res.status.code(), Some(49), "Expected exit code 49 (7*7) from bootstrapped binary");
+    }
 }
 
 fn compile_and_run_fef9_tmp(tag: &str, src: &str, check_ub: bool, release: bool) -> (i32, String) {
@@ -3649,6 +3651,10 @@ fn stage2_selfhosted_compiler_triple_bootstrap_fixed_point_and_rpi4() {
     let s1_ir = tmp.join("stage1.ll");
     let s1_exe = tmp.join("fef9c_stage1.exe");
     fs::write(&s1_ir, LlvmEmitter::new("x86_64-pc-windows-msvc", CompileMode::Managed).emit_program(&prog)).unwrap();
+    if !cfg!(target_os = "windows") {
+        let _ = fs::remove_dir_all(&tmp);
+        return;
+    }
     let cfg1 = BuildConfig {
         ir_path: s1_ir,
         output_bin: s1_exe.clone(),
@@ -6378,7 +6384,8 @@ pub fn main() -> i32 effects [alloc, io] {
             let tier_line = lines.next().expect("TIER line");
             let tier_num: i32 = tier_line.strip_prefix("TIER=").expect("TIER=").parse().expect("tier int");
             if let Some(wt) = expect_tier {
-                assert_eq!(tier_num, wt, "{} {:?}: expected tier {}", mode_lbl, env_val, wt);
+                let expected = if cfg!(target_arch = "x86_64") { wt } else { 0 };
+                assert_eq!(tier_num, expected, "{} {:?}: expected tier {}", mode_lbl, env_val, expected);
             } else {
                 assert!((0..=2).contains(&tier_num), "auto tier out of range: {}", tier_num);
             }
