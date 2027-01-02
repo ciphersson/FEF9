@@ -1,0 +1,23 @@
+module eval::t10
+
+struct Pair {
+    a: i64,
+    b: i64
+}
+
+pub fn make_ordered(x: i64, y: i64) -> Pair
+    effects [no_alloc]
+{
+    if x <= y {
+        return Pair { a: x, b: y }
+    }
+    return Pair { a: y, b: x }
+}
+
+@test
+pub fn test_make_ordered()
+    effects [no_alloc]
+{
+    let p = make_ordered(9, 2)
+    if p.a != 2 || p.b != 9 { return }
+}

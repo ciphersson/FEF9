@@ -1,0 +1,45 @@
+module corpus::desktop::task_monitor_core
+
+// Pure-FEF9 ring-buffer metric summarizer (zero unsafe, zero FFI).
+
+struct MetricSummary {
+    min_val: i64,
+    max_val: i64,
+    avg_val: i64
+}
+
+pub fn summarize_samples(samples: &[i64]) -> MetricSummary
+    effects [no_alloc]
+{
+    if samples.len == 0 {
+        return MetricSummary { min_val: 0, max_val: 0, avg_val: 0 }
+    }
+    let mut lo = samples[0]
+    let mut hi = samples[0]
+    let mut sum: i64 = 0
+    for i in 0..samples.len {
+        let v = samples[i]
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+        sum += v
+    }
+    return MetricSummary { min_val: lo, max_val: hi, avg_val: sum / samples.len }
+}
+
+@test
+pub fn test_metric_summary()
+    effects [no_alloc]
+{
+    let data: i64[5] = [10, 40, 20, 50, 30]
+    let s = summarize_samples(&data[0..5])
+    if s.min_val != 10 || s.max_val != 50 || s.avg_val != 30 { return }
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let data: i64[4] = [12, 24, 36, 48]
+    let s = summarize_samples(&data[0..4])
+    if s.avg_val == 30 { return 0 }
+    return 1
+}

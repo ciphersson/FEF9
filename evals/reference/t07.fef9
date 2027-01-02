@@ -1,0 +1,19 @@
+module eval::t07
+
+pub fn slice_sum(xs: &[i64]) -> i64
+    effects [no_alloc]
+{
+    let mut s: i64 = 0
+    for i in 0..xs.len {
+        s += xs[i]
+    }
+    return s
+}
+
+@test
+pub fn test_slice_sum()
+    effects [no_alloc]
+{
+    let arr: i64[4] = [3, 6, 9, 12]
+    if slice_sum(&arr[0..4]) != 30 { return }
+}

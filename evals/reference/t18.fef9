@@ -1,0 +1,14 @@
+module eval::t18
+
+pub pure fn is_leap(year: i64) -> bool
+    effects [no_alloc]
+{
+    return ((year % 4) == 0 && (year % 100) != 0) || (year % 400) == 0
+}
+
+@test
+pub fn test_leap()
+    effects [no_alloc]
+{
+    if !is_leap(2000) || is_leap(1900) || !is_leap(2024) { return }
+}

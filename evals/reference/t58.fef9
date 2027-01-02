@@ -1,0 +1,9 @@
+module eval::t58
+
+pub fn bump() -> i64
+    effects [no_alloc]
+{
+    let mut x: i64 = 1
+    x = 2
+    return x
+}

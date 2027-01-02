@@ -265,15 +265,16 @@ pub fn init_scratch() -> u32 effects [mut_global] {
 - `E0701`-`E0706`: fix UAF, OOB, uninit, overlap, MMIO align, or overflow.
 - `E0901`/`E0902`: add `unsafe { }` and `effects [ffi]`.
 - `E0903`/`E1003`: verify lockfile SHA-256 hash.
+- `E0904`/`E0905`: add `// SAFETY:` above `unsafe {` and `// FFI:` above `extern "C"`.
 - `E1001`/`E1005`: break import cycle or fix file path.
 - `L0101`/`L0102`/`L0103`/`L0104`: `snake_case`; explicit `effects`; pure check; remove dead arm.
 
 ## 6. Agent Verification Loop
 ```text
-fef9c check file.fef9 --format=json [--mode=bare]
+fef9c check file.fef9 --with-lint --strict --format=json [--mode=bare]
+fef9c audit file.fef9 --strict --format=json [--mode=bare]
+fef9c test file.fef9 --fast --check-ub
 fef9c fmt file.fef9 --check
-fef9c lint file.fef9 --strict
-fef9c test file.fef9 --check-ub
 fef9c build file.fef9 --release -o out.exe
 fef9c build kernel/hello_rpi4.fef9 --mode=bare --release --linker-script=kernel/rpi4_linker.ld --raw-bin=kernel/kernel8.img -o kernel/hello_rpi4.elf
 ```

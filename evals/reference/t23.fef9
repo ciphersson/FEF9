@@ -1,0 +1,15 @@
+module eval::t23
+
+pub fn choose_first<T>(a: T, _b: T) -> T
+    effects [no_alloc]
+{
+    return a
+}
+
+@test
+pub fn test_generic_multi()
+    effects [no_alloc]
+{
+    if choose_first::<i64>(7, 9) != 7 { return }
+    if (choose_first::<f64>(3.5, 9.5) as i64) != 3 { return }
+}

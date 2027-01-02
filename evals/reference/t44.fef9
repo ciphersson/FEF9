@@ -1,0 +1,12 @@
+module eval::t44
+
+use std::sync
+
+pub fn main() -> i32
+    effects [alloc, concurrent, io]
+{
+    let mut a = AtomicI64::new(10)
+    let _prev = a.fetch_add(32)
+    print_i64(a.load())
+    return 0
+}

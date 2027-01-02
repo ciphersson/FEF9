@@ -1,0 +1,16 @@
+module eval::t43
+
+pub async fn square_async(x: i64) -> i64
+    effects [no_alloc]
+{
+    let _y = YieldOnce::new().await
+    return x * x
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let res = block_on(square_async(6))
+    print_i64(res)
+    return 0
+}

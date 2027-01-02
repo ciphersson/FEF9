@@ -1,0 +1,7 @@
+module eval::t60
+
+pub pure fn loud() -> i32
+    effects [no_alloc]
+{
+    return 0
+}

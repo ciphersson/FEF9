@@ -1,0 +1,14 @@
+module eval::t52
+
+// MODE: bare
+
+pub fn ct_eq_bare(a: &[u8], b: &[u8]) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len { return false }
+    let mut diff: u64 = 0
+    for i in 0..a.len {
+        diff = diff | ((a[i] ^ b[i]) as u64)
+    }
+    return diff == 0
+}

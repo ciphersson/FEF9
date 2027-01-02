@@ -1,0 +1,26 @@
+module eval::t06
+
+pub fn collatz_steps(start: i64) -> i64
+    effects [no_alloc]
+    pre { start >= 1 }
+{
+    let mut n = start
+    let mut steps: i64 = 0
+    loop {
+        if n == 1 { break }
+        if (n % 2) == 0 {
+            n = n / 2
+        } else {
+            n = (n * 3) + 1
+        }
+        steps += 1
+    }
+    return steps
+}
+
+@test
+pub fn test_collatz()
+    effects [no_alloc]
+{
+    if collatz_steps(6) != 8 { return }
+}

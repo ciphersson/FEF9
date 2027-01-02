@@ -1084,6 +1084,9 @@ pub struct LlvmEmitter {
     mode: CompileMode,
     emit_debug: bool,
     check_ub: bool,
+    release: bool,
+    fp_contract_fast: bool,
+    program_has_main: bool,
     source_file: Option<PathBuf>,
     source_text: Option<String>,
     dbg: Option<DebugInfoBuilder>,
@@ -1161,6 +1164,9 @@ impl LlvmEmitter {
             mode,
             emit_debug: false,
             check_ub: false,
+            release: false,
+            fp_contract_fast: false,
+            program_has_main: false,
             source_file: None,
             source_text: None,
             dbg: None,
@@ -1391,6 +1397,16 @@ impl LlvmEmitter {
 
     pub fn with_ub_checks(mut self, enabled: bool) -> Self {
         self.check_ub = enabled;
+        self
+    }
+
+    pub fn with_release(mut self, enabled: bool) -> Self {
+        self.release = enabled;
+        self
+    }
+
+    pub fn with_fp_contract_fast(mut self, enabled: bool) -> Self {
+        self.fp_contract_fast = enabled;
         self
     }
 
@@ -1691,6 +1707,7 @@ impl LlvmEmitter {
             .unwrap_or(all_fns.len())
             .min(30_000);
         self.body.reserve(emitted_est.saturating_mul(128));
+        self.program_has_main = self.mode == CompileMode::Managed && all_fns.iter().any(|f| f.name == "main");
         for f in &all_fns {
             if let Some(ref target_mod) = only_mod_owned {
                 let owner = program.fn_module.get(&f.name).map(String::as_str).unwrap_or("root");
@@ -2131,24 +2148,33 @@ impl LlvmEmitter {
         };
         self.cur_ret_ty = actual_ret.clone();
 
-        let linkage = if self.only_module.is_some() || func.is_pub || func.is_no_mangle || func.is_export_c || is_c_main {
+        let linkage = if self.only_module.is_some()
+            || func.is_no_mangle
+            || func.is_export_c
+            || is_c_main
+            || (func.is_pub && !(self.release && self.program_has_main))
+        {
             "define"
         } else {
             "define internal"
         };
-        let attrs = if self.mode == CompileMode::Bare {
-            " nounwind \"frame-pointer\"=\"all\""
+        let mut attrs = if self.mode == CompileMode::Bare {
+            String::from(" nounwind \"frame-pointer\"=\"all\"")
         } else if func.is_pure {
-            " nounwind"
+            String::from(" nounwind")
         } else {
-            ""
+            String::new()
         };
-        // Emit `noalias` on pointer parameters of `pure fn` for LLVM auto-vectorization
+        if self.release && !self.emit_debug && !is_c_main && self.mode == CompileMode::Managed && func.stmts.len() <= 16 {
+            attrs.push_str(" inlinehint");
+        }
+        let ptr_param_count = func.params.iter().filter(|(_, t)| t.is_ptr()).count();
+        // Emit `noalias` on pointer parameters of `pure fn` and single-pointer `self` methods
         let params_sig = func
             .params
             .iter()
             .map(|(p, t)| {
-                if func.is_pure && t.is_ptr() {
+                if t.is_ptr() && (func.is_pure || (ptr_param_count == 1 && p == "self")) {
                     format!("ptr noalias %arg.{}", p)
                 } else {
                     format!("{} %arg.{}", t.to_llvm(), p)
@@ -3285,10 +3311,11 @@ impl LlvmEmitter {
         let dst = self.fresh_reg("bin");
         let lt = ty.to_llvm();
         if ty.is_float() {
+            let fm_flag = if self.fp_contract_fast { " contract" } else { "" };
             match op {
-                "+" => { writeln!(self.body, "  {} = fadd {} {}, {}", dst, lt, l, r).unwrap(); return (dst, ty.clone()); }
-                "-" => { writeln!(self.body, "  {} = fsub {} {}, {}", dst, lt, l, r).unwrap(); return (dst, ty.clone()); }
-                "*" | "@" => { writeln!(self.body, "  {} = fmul {} {}, {}", dst, lt, l, r).unwrap(); return (dst, ty.clone()); }
+                "+" => { writeln!(self.body, "  {} = fadd{} {} {}, {}", dst, fm_flag, lt, l, r).unwrap(); return (dst, ty.clone()); }
+                "-" => { writeln!(self.body, "  {} = fsub{} {} {}, {}", dst, fm_flag, lt, l, r).unwrap(); return (dst, ty.clone()); }
+                "*" | "@" => { writeln!(self.body, "  {} = fmul{} {} {}, {}", dst, fm_flag, lt, l, r).unwrap(); return (dst, ty.clone()); }
                 "/" => { writeln!(self.body, "  {} = fdiv {} {}, {}", dst, lt, l, r).unwrap(); return (dst, ty.clone()); }
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     let pred = match op {

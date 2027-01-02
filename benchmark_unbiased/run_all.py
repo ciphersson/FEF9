@@ -252,7 +252,7 @@ def build_lang(task_dir, task_name, lang, src_name=None):
         except Exception:
             pass
         info["fef9_lint"] = f"exit={lnt.returncode}, findings={lfindings}"
-        cmd = [FEF9C, "build", src, "--release", "-o", exe]
+        cmd = [FEF9C, "build", src, "--release", "--target-cpu=native", "-o", exe]
         t0 = time.perf_counter()
         c = subprocess.run(cmd, capture_output=True, text=True)
         info["compile_ms"] = (time.perf_counter() - t0) * 1000.0
@@ -525,7 +525,7 @@ def write_results_md(tier_a_tasks, appendix_tasks, tier_b_tasks, traps, pi4):
         f"Run date: {now}",
         "Host: Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz (6 cores, 6 logical), 31.89 GB RAM, Windows 10 Home 10.0.19045 (64-bit)",
         f"Methodology: {WARMUP_ROUNDS} interleaved warmup rounds (discarded), {TIMED_ROUNDS} interleaved timed rounds, {TIMEOUT_SEC}s timeout per run. No outliers excluded.",
-        f"FEF9 compiler used: `<FEF9_REPO>\\fef9c\\target\\release\\fef9c.exe` (fef9c v0.6.0 release build, {fef9c_size:,} bytes, invoked directly, never `cargo run`).",
+        f"FEF9 compiler used: `fef9c\\target\\release\\fef9c.exe` (fef9c release build, {fef9c_size:,} bytes, invoked directly, never `cargo run`).",
         "C++ compiler used: `clang++ 20.1.8` (`C:\\Program Files\\LLVM\\bin\\clang++.exe`, `-std=c++20 -O3 -march=native -Wall -Wextra`).",
         "Other toolchains: `rustc 1.89.0` (`-C opt-level=3 -C target-cpu=native`), `gfortran 14.1.0` (`-O3 -march=native -Wall -Wextra`), `node v24.19.0`, `python 3.12.4`.",
         "",
@@ -669,7 +669,7 @@ def write_results_md(tier_a_tasks, appendix_tasks, tier_b_tasks, traps, pi4):
         "",
         "## 9. Exact Reproduction Commands",
         "",
-        "From a clean checkout of `<FEF9_REPO>\\`:",
+        "From a clean checkout of the repository root:",
         "",
         "```powershell",
         "# 1. Build FEF9 compiler in release mode",

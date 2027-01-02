@@ -75,9 +75,29 @@ pub fn __fef9_json_push_utf8(out: &mut String, cp: u32)
 pub fn __fef9_json_push_escaped(out: &mut String, s: &str)
     effects [alloc]
 {
+    out.reserve(s.len + 2)
     out.push_byte(34)
     let mut i: i64 = 0
     while i < s.len {
+        let run_start = i
+        while i < s.len {
+            let b = s[i]
+            if b >= 32 && b != 34 && b != 92 {
+                i += 1
+            } else {
+                break
+            }
+        }
+        if i > run_start {
+            let run_len = i - run_start
+            out.reserve(run_len)
+            unsafe {
+                memcpy_bytes(ptr_add(out.data, out.len), ptr_add(s.ptr, run_start), run_len)
+                out.len += run_len
+                ptr_write_u8(out.data, out.len, 0)
+            }
+            if i >= s.len { break }
+        }
         let b = s[i]
         if b == 34 {
             out.push_byte(92)
@@ -107,8 +127,6 @@ pub fn __fef9_json_push_escaped(out: &mut String, s: &str)
             out.push_byte(48)
             out.push_byte(__fef9_json_hex_digit((b >> 4) & 0x0F))
             out.push_byte(__fef9_json_hex_digit(b & 0x0F))
-        } else {
-            out.push_byte(b)
         }
         i += 1
     }
@@ -200,8 +218,23 @@ pub fn __fef9_json_read_string(raw: &str, pos_ptr: *mut i64, out: &mut String) -
                 return false
             }
         } else if b < 0x80 {
-            out.push_byte(b)
+            let run_start = i
             i += 1
+            while i < raw.len {
+                let nb = raw[i]
+                if nb >= 32 && nb < 0x80 && nb != 34 && nb != 92 {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            let run_len = i - run_start
+            out.reserve(run_len)
+            unsafe {
+                memcpy_bytes(ptr_add(out.data, out.len), ptr_add(raw.ptr, run_start), run_len)
+                out.len += run_len
+                ptr_write_u8(out.data, out.len, 0)
+            }
         } else if b >= 0xC2 && b <= 0xDF {
             if i + 1 >= raw.len { return false }
             let b1 = raw[i + 1]

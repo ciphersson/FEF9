@@ -752,6 +752,8 @@ fn default_summary_for_code(code: &str) -> &'static str {
         "E0901" => "Wrap the FFI or raw-pointer call in `unsafe { ... }`.",
         "E0902" => "Add `ffi` to the caller's `effects [...]`.",
         "E0903" | "E1003" => "Verify and refresh `fef9.lock.json` SHA-256 checksums.",
+        "E0904" => "Add a `// SAFETY: <invariant>` comment immediately above `unsafe { ... }`.",
+        "E0905" => "Add a `// FFI: <ABI contract>` comment immediately above `extern \"C\" fn`.",
         "E1001" => "Break the circular module/include dependency.",
         "E1002" => "Remove the dependency effect outside `max_effects`.",
         "E1004" => "Resolve the conflicting SemVer requirement in `fef9.toml`.",
@@ -979,6 +981,34 @@ fn compute_fix(
             None
         }
         "E0902" => make_add_effect_patch(file, source, symbol, "ffi", "machine-applicable"),
+        "E0904" => {
+            let start = fallback_span.start.min(source.len());
+            let (ls, _) = find_line_range(source, start);
+            let line_slice = &source[ls..source.len().min(start.max(ls))];
+            let indent: String = line_slice.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            Some(make_patch(
+                file,
+                source,
+                ls,
+                ls,
+                format!("{}// SAFETY: <document pointer/alignment/lifetime invariant>\n", indent),
+                "has-placeholders",
+                "Insert `// SAFETY:` contract comment above `unsafe { ... }`".into(),
+            ))
+        }
+        "E0905" => {
+            let start = fallback_span.start.min(source.len());
+            let (ls, _) = find_line_range(source, start);
+            Some(make_patch(
+                file,
+                source,
+                ls,
+                ls,
+                "// FFI: <document ABI, nullability, and ownership contract>\n".into(),
+                "has-placeholders",
+                "Insert `// FFI:` contract comment above `extern \"C\" fn`".into(),
+            ))
+        }
         "E0303" => {
             let callee = tokens.first()?;
             if let Some(std_mod) = stdlib_module_for_symbol(callee) {

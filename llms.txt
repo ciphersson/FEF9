@@ -10,8 +10,11 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 
 ## Language Specification & Conformance
 - [Formal Spec 1.0](spec/FEF9_SPEC_1.0.md): Normative specification covering lexical grammar, types, generics, effects, ownership, memory/FFI/UB, modules, and the full diagnostic registry.
+- [Boundary Contracts](spec/BOUNDARY_CONTRACTS.md): Normative `unsafe`, raw-pointer, MMIO, and `extern "C"` rules enforced by `fef9c audit --strict --format=json` (`E0901`-`E0905`).
+- [Idiomatic Corpus](corpus/README.md): Strict-lint, boundary-audited `.fef9`/`.f9` reference modules (security, crypto, desktop weather 66434 core, bare-metal RPi4, matrix pipeline).
+- [60-Task Eval Suite](evals/README.md): Offline reproducible benchmark tracking `pass@1`, single-turn repair rate, BPE token counts, and fast-test latency.
 - [Conformance Runner](tests/conformance/run_conformance.py): Runs spec conformance tests against both Stage-0 (Rust) and Stage-2 (self-hosted FEF9) compilers.
-- [Security Fix Plan](SECURITY_FIX_PLAN.md): Tracked highest-risk-first security remediation checklist (Phases 1-7 + v1.0.1 audit complete).
+- [Active Roadmap](plan3_v0.7.md): Master roadmap including the AI-first token efficiency mandate (`3.20`-`3.25`).
 
 ## Compilers & Examples
 - [Stage-0 Compiler CLI](fef9c/src/main.rs): Rust-based LLVM 20 compiler driver (`check`, `lint`, `test`, `build`, `emit-ir`, `lsp`, package manager).
@@ -19,16 +22,12 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 - [Hello Example](examples/hello.fef9): Minimal managed example with `@test` blocks.
 - [RPi4 Bare-Metal Kernel](kernel/hello_rpi4.fef9): Bare-metal AArch64 Raspberry Pi 4 UART kernel (`--mode=bare`).
 - [Unbiased Benchmarks](benchmark_unbiased/RESULTS.md): 6-language benchmark methodology and results vs C++, Rust, Fortran, JavaScript, and Python.
-- [Borrow Adversarial Results](benchmarks/BORROW_ADVERSARIAL_RESULTS.md): 42-file borrow-checker adversarial test suite report (`v1.2.1`, `0` `COMPILES-UNSOUND` in safe code).
 
-## Pure-FEF9 Tools & Native Tests
-- [Conformance Runner](tools/fef9_conformance.fef9): Standalone zero-`unsafe` pure-FEF9 conformance runner (`--stage0`, `--stage2`, `--format=json`).
-- [Canonical Formatter & Linter](tools/fef9_fmt_lint.fef9): Pure-FEF9 idempotent `fmt` and strict `lint` (`L0101`-`L0108`).
-- [Package & Lockfile Tool](tools/fef9_pkg.fef9): Pure-FEF9 SHA-256 lockfile (`E1003`) and effect/SemVer auditor (`E0501`/`E0502`/`E1004`).
-- [Language Server](tools/fef9_lsp.fef9): Pure-FEF9 JSON-RPC 2.0 LSP (`initialize`, diagnostics, `hover`, `definition`, `completion`).
-- [Core Native Tests](tests/native/test_core_language.fef9): Zero-`unsafe` pure-FEF9 `@test` suite for core language features.
-- [Collections & Arena Tests](tests/native/test_collections_arena_drop.fef9): Zero-`unsafe` `@test` suite for `Vec`, `String`, `HashMap`, `Arena`, and `Drop`.
-- [Security Native Tests](tests/native/test_security_json_crypto_cpu.fef9): Zero-`unsafe` `@test` suite for JSON, crypto, and CPU dispatch.
+## Pure-FEF9 Developer Tools
+- [fef9_conformance.fef9](tools/fef9_conformance.fef9): Native conformance runner with `--format=json` (zero `unsafe`, zero `extern "C"`).
+- [fef9_fmt_lint.fef9](tools/fef9_fmt_lint.fef9): Pure-FEF9 canonical formatter and `L0101`-`L0108` linter.
+- [fef9_pkg.fef9](tools/fef9_pkg.fef9): Pure-FEF9 package, FIPS 180-4 SHA-256 lockfile, and effect-ceiling auditor.
+- [fef9_lsp.fef9](tools/fef9_lsp.fef9): Pure-FEF9 framed JSON-RPC 2.0 Language Server over stdio.
 
 ## Standard Library Modules
 - [arena.fef9](std/arena.fef9): Zero-`unsafe` generational `Arena<T>`, `ArenaRef<T>`, `ByteArena`, `ArenaBytes`.
@@ -41,6 +40,6 @@ Start with the compressed drop-in spec (`FEF9_LLM_SPEC.md`, 2k-4k BPE tokens) be
 - [crypto.fef9](std/crypto.fef9): Pure-FEF9 SHA-256, HMAC-SHA256, ChaCha20-Poly1305, `ct_eq`.
 - [net.fef9](std/net.fef9): Native TCP/UDP/DNS networking primitives.
 - [http.fef9](std/http.fef9): Native HTTP client and server helpers.
-- [json.fef9](std/json.fef9): Pure-FEF9 RFC 8259 JSON parser and validator helpers.
-- [json_derive.fef9](std/json_derive.fef9): Pure-FEF9 `@json` derive runtime helpers (extracted from Rust).
+- [json.fef9](std/json.fef9): Hardened RFC 8259 JSON parser and validator helpers.
+- [json_derive.fef9](std/json_derive.fef9): Pure-FEF9 `@json` derive runtime helpers.
 - [regex.fef9](std/regex.fef9): Pure-FEF9 regular expression matcher.

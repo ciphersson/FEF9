@@ -1,0 +1,19 @@
+module eval::t32
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut v: Vec<i64> = Vec::<i64>::new()
+    for i in 1..6 {
+        v.push(i)
+    }
+    let mut sum: i64 = 0
+    for i in 0..v.len() {
+        match v.get(i) {
+            Some(val) => { sum += val }
+            None => {}
+        }
+    }
+    print_i64(sum)
+    return 0
+}

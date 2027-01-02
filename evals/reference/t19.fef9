@@ -1,0 +1,14 @@
+module eval::t19
+
+pub fn id_val<T>(x: T) -> T
+    effects [no_alloc]
+{
+    return x
+}
+
+@test
+pub fn test_id()
+    effects [no_alloc]
+{
+    if id_val::<i64>(42) != 42 { return }
+}

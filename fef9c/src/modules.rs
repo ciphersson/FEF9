@@ -141,16 +141,29 @@ impl GraphLoader {
         for sub in submodules {
             let cand1 = parent.join(format!("{}.fef9", sub));
             let cand2 = parent.join(&sub).join("mod.fef9");
+            let cand3 = parent.join(format!("{}.f9", sub));
+            let cand4 = parent.join(&sub).join("mod.f9");
             let sub_path = if cand1.exists() {
                 cand1
             } else if cand2.exists() {
                 cand2
+            } else if cand3.exists() {
+                cand3
+            } else if cand4.exists() {
+                cand4
             } else {
                 self.diags.push(Diagnostic {
                     code: "E1005",
                     severity: "error",
                     stage: "modules",
-                    message: format!("Module `{}` not found (tried `{}` and `{}`)", sub, cand1.display(), cand2.display()),
+                    message: format!(
+                        "Module `{}` not found (tried `{}`, `{}`, `{}`, and `{}`)",
+                        sub,
+                        cand1.display(),
+                        cand2.display(),
+                        cand3.display(),
+                        cand4.display()
+                    ),
                     span: Span { start: 0, end: 0, line: 1, col: 1 },
                 });
                 continue;

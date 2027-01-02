@@ -2,7 +2,17 @@
 
 All notable changes to **FEF9** (*Frank Edward Forrester 9000*) are documented here.
 
-## [1.2.1] - 2026-12-27
+## [1.2.1] - 2026-12-27 (Updated 2027-01-01)
+### AI-Native Toolchain (`3.23`-`3.25`) & 13-Item Performance Audit
+- **`3.23` One-Command, Sandbox-Friendly Toolchain:** Added `fef9c/src/fast_eval.rs` (`FastAstInterpreter`), `execution_mode` / `linker_invoked` in `test_runner.rs`, and `--with-lint`, `--fast`, `--native`, and `--max-steps=<N>` CLI flags in `main.rs`.
+- **`3.24` Explicit Boundary Contracts:** Added `.f9`/`mod.f9` module resolution (`modules.rs`), `audit_boundaries` with `E0904`/`E0905` strict comment contract enforcement (`ffi_audit.rs`, `diag.rs`), `fef9c audit --strict --format=json` (`main.rs`), and `spec/BOUNDARY_CONTRACTS.md`.
+- **`3.25` Public Idiomatic Corpus & 60-Task Eval Suite:** Added `corpus/` (7 reference modules + `README.md`) and `evals/` (`tasks.json`, `run_eval.py`, 60 reference tasks + 6 single-turn repair starters across 10 categories; `60/60` pass, `6/6` repair, `cl100k=6,102`, `o200k=6,113`). Updated `FEF9_LLM_SPEC.md` (`cl100k=3,901`, `o200k=3,943`, `13/13` snippets) and `llms.txt` (`30` links).
+- **13 Performance Audit Fixes ([`benchmarks/PERF_AUDIT_RESULTS.md`](benchmarks/PERF_AUDIT_RESULTS.md)):**
+  - Codegen/Driver: whole-program `define internal` + `inlinehint` on `--release`, single-pointer `self` `noalias`, opt-in `--fp-contract=fast` (keeping default `--release` strictly IEEE-754 bit-exact), `binary_trees.fef9` migrated to `ptr` (`E0409` clean).
+  - Stdlib (`std/`): `realloc_bytes` in `Vec::reserve` and `String::reserve`, `O(1)` POD `clear()`/`drop()` in `Vec`/`HashMap`, bulk ASCII `memcpy_bytes` in `std/json_derive.fef9`, single-reserve `String::push_i64`, zero-copy `HashMap::contains_key`, `O(N log N)` `quicksort_cstrs` in `std/sort.fef9`, lazy `Arena::new()` ID allocation.
+  - Compiler/Tooling: `OnceLock` cached `std/` & `json_derive` ASTs + `HashSet` dedup in `monomorph.rs`, first-byte check before `cstr_len` in `compiler/ast.fef9` `pool_add_slice`, single-pass `audit_boundaries` (`ffi_audit.rs`), and single-read `check --with-lint` (`main.rs`).
+- **Updated Verification & Benchmarks:** `79/79` integration tests, `5,000/5,000` fuzz, `4/4` `fef9c test --check-ub`, `60/60` evals (`median_check=9.46 ms`, `median_fast_test=9.20 ms`). Suite 1: `01_matmul` `140.567 ms`, `02_lu_solve` `15.435 ms`, `03_bump_alloc` `5.221 ms`. Suite 2 (`--release --target-cpu=native`, SHA-256 verified): `nbody` `169.340 ms` (`152.979 ms` `--fp-contract=fast`), `mandelbrot` `145.284 ms`, `binary_trees` `287.885 ms`, `matrix_multiply` `238.473 ms`, `file_word_count` `399.016 ms`, `json_parse` `94.495 ms`, `regex_dna` `109.417 ms`.
+
 ### Borrow-Checker Adversarial Hardening (Zero `<'a>`, Zero `--release` Overhead)
 - **Inter-Procedural Provenance & Variance (`fef9c/src/borrowck.rs`):** Replaced single-origin tracking with multi-origin `extract_local_borrows` across function calls, `Option<&T>` / ref-holding enums, and slice reborrows (`&str` views). Blocks inner-scope escapes into outer slots (`E0404`, `E0405`) and variance traps (`E0408`: passing a shorter-lived borrow alongside `&mut <ref_slot>`).
 - **Zero Hidden Borrows (`fef9c/src/borrowck.rs`):** Added **`E0409`** (bans borrowed reference/slice fields in user structs; raw `ptr` remains allowed and index-based parsers work cleanly), **`E0410`** (bans borrowed references held across `.await` in lowered `__Future_*` structs), and **`E0411`** (bans mutating captured outer bindings inside by-value closures).

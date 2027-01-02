@@ -1,0 +1,11 @@
+module eval::t50
+
+// MODE: bare
+
+pub fn mmio_read_reg(addr: u64) -> u32
+    effects [hw_io]
+    pre { (addr & 3) == 0 }
+{
+    // SAFETY: `pre` checks 4-byte alignment; caller supplies a valid MMIO register address.
+    unsafe { return mmio_read32(addr) }
+}

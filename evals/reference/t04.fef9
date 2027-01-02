@@ -1,0 +1,19 @@
+module eval::t04
+
+pub pure fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64
+    effects [no_alloc]
+    pre { lo <= hi }
+{
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+@test
+pub fn test_clamp()
+    effects [no_alloc]
+{
+    if clamp_i64(-5, 0, 10) != 0 { return }
+    if clamp_i64(42, 0, 10) != 10 { return }
+    if clamp_i64(7, 0, 10) != 7 { return }
+}

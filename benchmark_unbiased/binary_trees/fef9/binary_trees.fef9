@@ -6,17 +6,17 @@ module bench::binary_trees
 // (Disclosed explicitly in RESULTS.md alongside malloc/free and GC competitors.)
 
 struct Node {
-    left: *mut Node,
-    right: *mut Node
+    left: ptr,
+    right: ptr
 }
 
-pub fn make_tree_in_arena(base: ptr, cursor_ptr: *mut i64, depth: i64, node_sz: i64) -> *mut Node
+pub fn make_tree_in_arena(base: ptr, cursor_ptr: *mut i64, depth: i64, node_sz: i64) -> ptr
     effects [no_alloc]
 {
     unsafe {
         let cur = ptr_read_u64(cursor_ptr, 0) as i64
         ptr_write_u64(cursor_ptr, 0, (cur + node_sz) as u64)
-        let n: *mut Node = ptr_add(base, cur)
+        let n: ptr = ptr_add(base, cur)
         if depth > 0 {
             let l = make_tree_in_arena(base, cursor_ptr, depth - 1, node_sz)
             let r = make_tree_in_arena(base, cursor_ptr, depth - 1, node_sz)
@@ -30,7 +30,7 @@ pub fn make_tree_in_arena(base: ptr, cursor_ptr: *mut i64, depth: i64, node_sz: 
     }
 }
 
-pub fn check_tree(n: *mut Node) -> i64
+pub fn check_tree(n: ptr) -> i64
     effects [no_alloc]
 {
     let mut l_addr: u64 = 0
@@ -42,8 +42,8 @@ pub fn check_tree(n: *mut Node) -> i64
     if l_addr == 0 {
         return 1
     }
-    let l: *mut Node = u64_to_ptr(l_addr)
-    let r: *mut Node = u64_to_ptr(r_addr)
+    let l: ptr = u64_to_ptr(l_addr)
+    let r: ptr = u64_to_ptr(r_addr)
     return 1 + check_tree(l) + check_tree(r)
 }
 

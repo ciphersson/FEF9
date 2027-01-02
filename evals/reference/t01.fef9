@@ -1,0 +1,18 @@
+module eval::t01
+
+pub fn sum_to(n: i64) -> i64
+    effects [no_alloc]
+{
+    let mut acc: i64 = 0
+    for i in 1..(n + 1) {
+        acc += i
+    }
+    return acc
+}
+
+@test
+pub fn test_sum_to()
+    effects [no_alloc]
+{
+    if sum_to(10) != 55 { return }
+}

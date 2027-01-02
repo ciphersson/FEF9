@@ -1,0 +1,16 @@
+module eval::t17
+
+pub pure fn tri(n: i64) -> i64
+    effects [no_alloc]
+    pre { n >= 0 }
+    post(res) { res * 2 == n * (n + 1) }
+{
+    return (n * (n + 1)) / 2
+}
+
+@test
+pub fn test_tri()
+    effects [no_alloc]
+{
+    if tri(20) != 210 { return }
+}

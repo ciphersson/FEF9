@@ -1,0 +1,12 @@
+module eval::t31
+
+use std::string
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut s = String::from("fef9")
+    s.push_str("-eval")
+    print_i64(s.len())
+    return 0
+}

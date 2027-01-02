@@ -1,0 +1,729 @@
+{
+  "schema_version": "1.0",
+  "model": "reference",
+  "mode": "reference",
+  "total_tasks": 60,
+  "passed_tasks": 60,
+  "pass_at_1": 1.0,
+  "single_turn_repair_total": 6,
+  "single_turn_repair_passed": 6,
+  "single_turn_repair_rate": 1.0,
+  "total_cl100k_tokens": 6102,
+  "total_o200k_tokens": 6113,
+  "median_check_ms": 9.46,
+  "median_fast_test_ms": 9.2,
+  "categories": {
+    "async_concurrency": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "bare_metal_security": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "collections_strings": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "effects_purity": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "enums_error_handling": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "generics_traits": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "numeric_matrix": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "ownership_borrow": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "single_turn_repair": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "syntax_control": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    }
+  },
+  "tasks": [
+    {
+      "id": "t01",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 10.97,
+      "exec_ms": 9.95,
+      "cl100k_tokens": 92,
+      "o200k_tokens": 92
+    },
+    {
+      "id": "t02",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.42,
+      "exec_ms": 10.51,
+      "cl100k_tokens": 112,
+      "o200k_tokens": 112
+    },
+    {
+      "id": "t03",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.47,
+      "exec_ms": 8.98,
+      "cl100k_tokens": 111,
+      "o200k_tokens": 111
+    },
+    {
+      "id": "t04",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.14,
+      "exec_ms": 9.34,
+      "cl100k_tokens": 144,
+      "o200k_tokens": 144
+    },
+    {
+      "id": "t05",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.16,
+      "exec_ms": 8.92,
+      "cl100k_tokens": 125,
+      "o200k_tokens": 125
+    },
+    {
+      "id": "t06",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.08,
+      "exec_ms": 8.93,
+      "cl100k_tokens": 147,
+      "o200k_tokens": 147
+    },
+    {
+      "id": "t07",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.9,
+      "exec_ms": 9.08,
+      "cl100k_tokens": 116,
+      "o200k_tokens": 116
+    },
+    {
+      "id": "t08",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.45,
+      "exec_ms": 8.83,
+      "cl100k_tokens": 141,
+      "o200k_tokens": 142
+    },
+    {
+      "id": "t09",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.08,
+      "exec_ms": 9.03,
+      "cl100k_tokens": 145,
+      "o200k_tokens": 146
+    },
+    {
+      "id": "t10",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.19,
+      "exec_ms": 9.07,
+      "cl100k_tokens": 123,
+      "o200k_tokens": 126
+    },
+    {
+      "id": "t11",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.86,
+      "exec_ms": 8.84,
+      "cl100k_tokens": 93,
+      "o200k_tokens": 93
+    },
+    {
+      "id": "t12",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.99,
+      "exec_ms": 8.82,
+      "cl100k_tokens": 139,
+      "o200k_tokens": 139
+    },
+    {
+      "id": "t13",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.89,
+      "exec_ms": 8.79,
+      "cl100k_tokens": 82,
+      "o200k_tokens": 82
+    },
+    {
+      "id": "t14",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.98,
+      "exec_ms": 9.2,
+      "cl100k_tokens": 100,
+      "o200k_tokens": 100
+    },
+    {
+      "id": "t15",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.52,
+      "exec_ms": 9.26,
+      "cl100k_tokens": 94,
+      "o200k_tokens": 94
+    },
+    {
+      "id": "t16",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.99,
+      "exec_ms": 8.9,
+      "cl100k_tokens": 121,
+      "o200k_tokens": 121
+    },
+    {
+      "id": "t17",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.92,
+      "exec_ms": 8.88,
+      "cl100k_tokens": 96,
+      "o200k_tokens": 96
+    },
+    {
+      "id": "t18",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.83,
+      "exec_ms": 9.04,
+      "cl100k_tokens": 107,
+      "o200k_tokens": 107
+    },
+    {
+      "id": "t19",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.08,
+      "exec_ms": 9.18,
+      "cl100k_tokens": 62,
+      "o200k_tokens": 62
+    },
+    {
+      "id": "t20",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.23,
+      "exec_ms": 9.24,
+      "cl100k_tokens": 79,
+      "o200k_tokens": 79
+    },
+    {
+      "id": "t21",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.32,
+      "exec_ms": 9.32,
+      "cl100k_tokens": 79,
+      "o200k_tokens": 79
+    },
+    {
+      "id": "t22",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.36,
+      "exec_ms": 9.25,
+      "cl100k_tokens": 105,
+      "o200k_tokens": 105
+    },
+    {
+      "id": "t23",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.56,
+      "exec_ms": 9.21,
+      "cl100k_tokens": 99,
+      "o200k_tokens": 99
+    },
+    {
+      "id": "t24",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.5,
+      "exec_ms": 9.09,
+      "cl100k_tokens": 60,
+      "o200k_tokens": 60
+    },
+    {
+      "id": "t25",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.31,
+      "exec_ms": 9.36,
+      "cl100k_tokens": 166,
+      "o200k_tokens": 166
+    },
+    {
+      "id": "t26",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.52,
+      "exec_ms": 9.46,
+      "cl100k_tokens": 239,
+      "o200k_tokens": 239
+    },
+    {
+      "id": "t27",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.42,
+      "exec_ms": 9.72,
+      "cl100k_tokens": 185,
+      "o200k_tokens": 185
+    },
+    {
+      "id": "t28",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 8.87,
+      "exec_ms": 9.06,
+      "cl100k_tokens": 110,
+      "o200k_tokens": 110
+    },
+    {
+      "id": "t29",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.57,
+      "exec_ms": 9.24,
+      "cl100k_tokens": 145,
+      "o200k_tokens": 145
+    },
+    {
+      "id": "t30",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.62,
+      "exec_ms": 9.14,
+      "cl100k_tokens": 130,
+      "o200k_tokens": 130
+    },
+    {
+      "id": "t31",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 11.57,
+      "exec_ms": 11.2,
+      "cl100k_tokens": 59,
+      "o200k_tokens": 60
+    },
+    {
+      "id": "t32",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 12.36,
+      "exec_ms": 10.17,
+      "cl100k_tokens": 114,
+      "o200k_tokens": 114
+    },
+    {
+      "id": "t33",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 13.28,
+      "exec_ms": 10.2,
+      "cl100k_tokens": 102,
+      "o200k_tokens": 104
+    },
+    {
+      "id": "t34",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 17.65,
+      "exec_ms": 10.24,
+      "cl100k_tokens": 50,
+      "o200k_tokens": 50
+    },
+    {
+      "id": "t35",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 16.09,
+      "exec_ms": 10.92,
+      "cl100k_tokens": 87,
+      "o200k_tokens": 87
+    },
+    {
+      "id": "t36",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 12.69,
+      "exec_ms": 10.13,
+      "cl100k_tokens": 75,
+      "o200k_tokens": 76
+    },
+    {
+      "id": "t37",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.47,
+      "exec_ms": 9.57,
+      "cl100k_tokens": 272,
+      "o200k_tokens": 272
+    },
+    {
+      "id": "t38",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 10.99,
+      "exec_ms": 52.79,
+      "cl100k_tokens": 188,
+      "o200k_tokens": 188
+    },
+    {
+      "id": "t39",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 57.99,
+      "exec_ms": 29.05,
+      "cl100k_tokens": 93,
+      "o200k_tokens": 93
+    },
+    {
+      "id": "t40",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 43.15,
+      "exec_ms": 21.18,
+      "cl100k_tokens": 94,
+      "o200k_tokens": 94
+    },
+    {
+      "id": "t41",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 15.65,
+      "exec_ms": 34.29,
+      "cl100k_tokens": 76,
+      "o200k_tokens": 76
+    },
+    {
+      "id": "t42",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 16.94,
+      "exec_ms": 14.26,
+      "cl100k_tokens": 86,
+      "o200k_tokens": 86
+    },
+    {
+      "id": "t43",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 18.25,
+      "exec_ms": 12.81,
+      "cl100k_tokens": 83,
+      "o200k_tokens": 83
+    },
+    {
+      "id": "t44",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 15.43,
+      "exec_ms": 10.63,
+      "cl100k_tokens": 66,
+      "o200k_tokens": 66
+    },
+    {
+      "id": "t45",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 15.34,
+      "exec_ms": 11.81,
+      "cl100k_tokens": 137,
+      "o200k_tokens": 137
+    },
+    {
+      "id": "t46",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 11.05,
+      "exec_ms": 20.45,
+      "cl100k_tokens": 96,
+      "o200k_tokens": 98
+    },
+    {
+      "id": "t47",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 82.02,
+      "exec_ms": 19.35,
+      "cl100k_tokens": 77,
+      "o200k_tokens": 77
+    },
+    {
+      "id": "t48",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 23.13,
+      "exec_ms": 10.24,
+      "cl100k_tokens": 87,
+      "o200k_tokens": 87
+    },
+    {
+      "id": "t49",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.41,
+      "exec_ms": 10.17,
+      "cl100k_tokens": 83,
+      "o200k_tokens": 83
+    },
+    {
+      "id": "t50",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.6,
+      "exec_ms": 10.58,
+      "cl100k_tokens": 81,
+      "o200k_tokens": 81
+    },
+    {
+      "id": "t51",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.89,
+      "exec_ms": 10.33,
+      "cl100k_tokens": 64,
+      "o200k_tokens": 64
+    },
+    {
+      "id": "t52",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 10.51,
+      "exec_ms": 9.88,
+      "cl100k_tokens": 98,
+      "o200k_tokens": 98
+    },
+    {
+      "id": "t53",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.02,
+      "exec_ms": 10.14,
+      "cl100k_tokens": 96,
+      "o200k_tokens": 96
+    },
+    {
+      "id": "t54",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "passed": true,
+      "detail": "ok",
+      "check_ms": 9.29,
+      "exec_ms": 9.79,
+      "cl100k_tokens": 48,
+      "o200k_tokens": 48
+    },
+    {
+      "id": "t55",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0503 in 1 turn",
+      "check_ms": 9.35,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 36,
+      "o200k_tokens": 36
+    },
+    {
+      "id": "t56",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0901 in 1 turn",
+      "check_ms": 8.49,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 39,
+      "o200k_tokens": 39
+    },
+    {
+      "id": "t57",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0401 in 1 turn",
+      "check_ms": 8.48,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 31,
+      "o200k_tokens": 31
+    },
+    {
+      "id": "t58",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0308 in 1 turn",
+      "check_ms": 8.34,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 43,
+      "o200k_tokens": 43
+    },
+    {
+      "id": "t59",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0314 in 1 turn",
+      "check_ms": 8.57,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 66,
+      "o200k_tokens": 66
+    },
+    {
+      "id": "t60",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "passed": true,
+      "detail": "repaired E0504 in 1 turn",
+      "check_ms": 8.92,
+      "exec_ms": 0.0,
+      "cl100k_tokens": 28,
+      "o200k_tokens": 28
+    }
+  ]
+}

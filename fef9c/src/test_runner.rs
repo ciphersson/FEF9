@@ -6,8 +6,10 @@ use crate::borrowck::BorrowChecker;
 use crate::codegen::{CompileMode, LlvmEmitter};
 use crate::driver::{BuildConfig, build_native};
 use crate::effects::{EffectChecker, load_fef9_toml_ceiling};
+use crate::fast_eval::{EvalValue, FastAstInterpreter, FastEvalFailure};
 use crate::ffi_audit::audit_program;
 use crate::frontend::parse_file;
+use crate::monomorph::monomorphize_program;
 use crate::typeck::TypeChecker;
 use crate::ub_verifier::{BorrowKind, Provenance, UbDiagnostic, UbVerifier, UbVerifierV2};
 use crate::{Expr, FnDecl, Stmt, TypeExpr};
@@ -25,6 +27,8 @@ pub struct TestCaseResult {
 pub struct TestReport {
     pub schema_version: &'static str,
     pub tool: &'static str,
+    pub execution_mode: &'static str,
+    pub linker_invoked: bool,
     pub check_ub: bool,
     pub ok: bool,
     pub passed_count: usize,
@@ -77,10 +81,12 @@ impl TestRunner {
 
     pub fn run_file_tests(&self, path: &Path) -> Result<TestReport, String> {
         let raw_src = fs::read_to_string(path).map_err(|e| format!("Failed to read `{}`: {}", path.display(), e))?;
-        let (prog, parse_diags) = parse_file(path)?;
+        let (raw_prog, parse_diags) = parse_file(path)?;
         if let Some(d) = parse_diags.iter().find(|d| d.severity == "error") {
             return Err(format!("Parse error {}: {}", d.code, d.message));
         }
+        let prog = monomorphize_program(&raw_prog)
+            .map_err(|merrs| format!("Monomorph error {}: {}", merrs[0].code, merrs[0].message))?;
         let t_errs = TypeChecker::new().check_program(&prog);
         if !t_errs.is_empty() {
             return Err(format!("Type error {}: {}", t_errs[0].code, t_errs[0].message));
@@ -114,6 +120,8 @@ impl TestRunner {
             return Ok(TestReport {
                 schema_version: "0.3",
                 tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
+                execution_mode: "native",
+                linker_invoked: false,
                 check_ub: self.check_ub,
                 ok: true,
                 passed_count: 0,
@@ -292,6 +300,144 @@ impl TestRunner {
         Ok(TestReport {
             schema_version: "0.3",
             tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
+            execution_mode: "native",
+            linker_invoked: true,
+            check_ub: self.check_ub,
+            ok: passed == results.len(),
+            passed_count: passed,
+            failed_count: results.len() - passed,
+            results,
+        })
+    }
+
+    pub fn run_file_tests_fast(&self, path: &Path, max_steps: usize) -> Result<TestReport, String> {
+        let raw_src = fs::read_to_string(path).map_err(|e| format!("Failed to read `{}`: {}", path.display(), e))?;
+        let (raw_prog, parse_diags) = parse_file(path)?;
+        if let Some(d) = parse_diags.iter().find(|d| d.severity == "error") {
+            return Err(format!("Parse error {}: {}", d.code, d.message));
+        }
+        let prog = monomorphize_program(&raw_prog)
+            .map_err(|merrs| format!("Monomorph error {}: {}", merrs[0].code, merrs[0].message))?;
+        let t_errs = TypeChecker::new().check_program(&prog);
+        if !t_errs.is_empty() {
+            return Err(format!("Type error {}: {}", t_errs[0].code, t_errs[0].message));
+        }
+        let ceiling_owned = load_fef9_toml_ceiling(path).map(|(_, c)| c).unwrap_or_default();
+        let ceiling_refs: Vec<&str> = ceiling_owned.iter().map(String::as_str).collect();
+        let e_errs = EffectChecker::new(CompileMode::Managed, &ceiling_refs).check_program(&prog);
+        if !e_errs.is_empty() {
+            return Err(format!("Effect error {}: {}", e_errs[0].code, e_errs[0].message));
+        }
+        let mut bc = BorrowChecker::new();
+        bc.check_no_manual_lifetimes(&raw_src);
+        bc.check_program(&prog);
+        let b_errs = bc.finish();
+        if !b_errs.is_empty() {
+            return Err(format!("Borrow error {}: {}", b_errs[0].code, b_errs[0].message));
+        }
+        let f_errs = audit_program(&prog);
+        if !f_errs.is_empty() {
+            return Err(format!("FFI audit error {}: {}", f_errs[0].code, f_errs[0].message));
+        }
+
+        let test_names: Vec<String> = prog
+            .functions
+            .iter()
+            .filter(|f| f.is_test)
+            .map(|f| f.name.clone())
+            .collect();
+
+        if test_names.is_empty() {
+            return Ok(TestReport {
+                schema_version: "0.3",
+                tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
+                execution_mode: "fast_ast",
+                linker_invoked: false,
+                check_ub: self.check_ub,
+                ok: true,
+                passed_count: 0,
+                failed_count: 0,
+                results: vec![],
+            });
+        }
+
+        let mut interp = FastAstInterpreter::new(&prog, self.check_ub, max_steps);
+        let mut results = Vec::new();
+        for tname in test_names {
+            let t0 = std::time::Instant::now();
+            match interp.run_test(&tname) {
+                Ok(val) => {
+                    let nonzero = match val {
+                        EvalValue::Int { v, .. } if v != 0 => Some(v),
+                        _ => None,
+                    };
+                    if let Some(code) = nonzero {
+                        results.push(TestCaseResult {
+                            name: tname,
+                            passed: false,
+                            duration_us: t0.elapsed().as_micros(),
+                            ub_diagnostics: vec![],
+                            message: Some(format!("@test returned non-zero status {}", code)),
+                        });
+                    } else {
+                        results.push(TestCaseResult {
+                            name: tname,
+                            passed: true,
+                            duration_us: t0.elapsed().as_micros(),
+                            ub_diagnostics: vec![],
+                            message: None,
+                        });
+                    }
+                }
+                Err(FastEvalFailure::NeedsNative(reason)) => {
+                    results.push(TestCaseResult {
+                        name: tname,
+                        passed: false,
+                        duration_us: t0.elapsed().as_micros(),
+                        ub_diagnostics: vec![],
+                        message: Some(format!("NeedsNative: {}", reason)),
+                    });
+                }
+                Err(FastEvalFailure::RuntimeError { code, message }) => {
+                    let ub = if code.starts_with("E07") || code.starts_with("E06") {
+                        vec![UbDiagnostic {
+                            code,
+                            stage: "fast_eval",
+                            severity: "error",
+                            message: message.clone(),
+                            alloc_id: 0,
+                            offset: 0,
+                            access_len: 0,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                    results.push(TestCaseResult {
+                        name: tname,
+                        passed: false,
+                        duration_us: t0.elapsed().as_micros(),
+                        ub_diagnostics: ub,
+                        message: Some(format!("[{}] {}", code, message)),
+                    });
+                }
+                Err(FastEvalFailure::UbTrap(diag)) => {
+                    results.push(TestCaseResult {
+                        name: tname,
+                        passed: false,
+                        duration_us: t0.elapsed().as_micros(),
+                        ub_diagnostics: vec![diag.clone()],
+                        message: Some(format!("[UB {}] {}", diag.code, diag.message)),
+                    });
+                }
+            }
+        }
+
+        let passed = results.iter().filter(|r| r.passed).count();
+        Ok(TestReport {
+            schema_version: "0.3",
+            tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
+            execution_mode: "fast_ast",
+            linker_invoked: false,
             check_ub: self.check_ub,
             ok: passed == results.len(),
             passed_count: passed,
@@ -342,6 +488,8 @@ impl TestRunner {
         TestReport {
             schema_version: "0.3",
             tool: concat!("fef9c-test ", env!("CARGO_PKG_VERSION")),
+            execution_mode: "builtin_ub_suite",
+            linker_invoked: false,
             check_ub: self.check_ub,
             ok: passed == results.len(),
             passed_count: passed,

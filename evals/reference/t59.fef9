@@ -1,0 +1,16 @@
+module eval::t59
+
+enum Color {
+    Red,
+    Blue
+}
+
+pub fn pick(c: Color) -> i64
+    effects [no_alloc]
+{
+    match c {
+        Color::Red => { return 1 }
+        Color::Blue => { return 2 }
+    }
+    return 0
+}

@@ -1,0 +1,32 @@
+module eval::t26
+
+pub fn safe_div(a: i64, b: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if b == 0 {
+        return Result::<i64, i32>::Err(1)
+    }
+    return Result::<i64, i32>::Ok(a / b)
+}
+
+pub fn div_twice(a: i64, b: i64, c: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    let x = safe_div(a, b)?
+    let y = safe_div(x, c)?
+    return Result::<i64, i32>::Ok(y)
+}
+
+@test
+pub fn test_try_chain()
+    effects [no_alloc]
+{
+    match div_twice(84, 2, 1) {
+        Ok(v) => { if v != 42 { return } }
+        Err(_) => { return }
+    }
+    match div_twice(84, 0, 1) {
+        Ok(_) => { return }
+        Err(e) => { if e != 1 { return } }
+    }
+}

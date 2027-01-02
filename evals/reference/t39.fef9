@@ -1,0 +1,15 @@
+module eval::t39
+
+pub pure fn add_f32(a: f32, b: f32) -> f32
+    effects [no_alloc]
+{
+    return a + b
+}
+
+@test
+pub fn test_f32()
+    effects [no_alloc]
+{
+    let r = add_f32(1.25 as f32, 2.75 as f32)
+    if (r as i64) != 4 { return }
+}

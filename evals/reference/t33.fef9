@@ -1,0 +1,14 @@
+module eval::t33
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut m: HashMap<i64, i64> = HashMap::<i64, i64>::new()
+    m.insert(7, 42)
+    m.insert(9, 81)
+    match m.get(7) {
+        Some(v) => { print_i64(v) }
+        None => { print_i64(-1) }
+    }
+    return 0
+}

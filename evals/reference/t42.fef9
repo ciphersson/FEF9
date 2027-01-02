@@ -1,0 +1,14 @@
+module eval::t42
+
+pub pure fn hyp(a: f64, b: f64) -> f64
+    effects [no_alloc]
+{
+    return sqrt((a * a) + (b * b))
+}
+
+@test
+pub fn test_hyp()
+    effects [no_alloc]
+{
+    if (hyp(3.0, 4.0) as i64) != 5 { return }
+}

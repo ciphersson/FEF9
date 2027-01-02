@@ -1,0 +1,22 @@
+module eval::t29
+
+pub fn parse_pos(n: i64) -> Result<i64, i32>
+    effects [no_alloc]
+{
+    if n > 0 { return Result::<i64, i32>::Ok(n) }
+    return Result::<i64, i32>::Err(2)
+}
+
+@test
+pub fn test_result_helpers()
+    effects [no_alloc]
+{
+    match parse_pos(5) {
+        Ok(v) => { if v != 5 { return } }
+        Err(_) => { return }
+    }
+    match parse_pos(-1) {
+        Ok(_) => { return }
+        Err(e) => { if e != 2 { return } }
+    }
+}

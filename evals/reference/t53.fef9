@@ -1,0 +1,11 @@
+module eval::t53
+
+// MODE: bare
+
+pub fn read_u8_safe(base: ptr, len: i64, idx: i64) -> u8
+    effects [no_alloc]
+    pre { len > 0 && idx >= 0 && idx < len }
+{
+    // SAFETY: Caller provides a valid buffer of `len` bytes; `pre` enforces bounds.
+    unsafe { return ptr_read_u8(base, idx) }
+}

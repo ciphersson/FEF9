@@ -96,7 +96,7 @@ impl<T> Vec<T> {
     pub fn clear(&mut self)
         effects [no_alloc]
     {
-        if self.len > 0 && self.cap > 0 {
+        if self.len > 0 && self.cap > 0 && needs_drop::<T>() {
             let esz = sizeof(T)
             let mut i: i64 = 0
             while i < self.len {
@@ -120,16 +120,13 @@ impl<T> Vec<T> {
             new_cap = new_cap * 2
         }
         let esz = sizeof(T)
-        let new_buf = alloc_bytes(new_cap * esz)
-        unsafe {
-            if self.len > 0 {
-                memcpy_bytes(new_buf, self.data, self.len * esz)
+        if self.cap > 0 {
+            unsafe {
+                self.data = realloc_bytes(self.data, new_cap * esz)
             }
-            if self.cap > 0 {
-                free_bytes(self.data)
-            }
+        } else {
+            self.data = alloc_bytes(new_cap * esz)
         }
-        self.data = new_buf
         self.cap = new_cap
     }
 
@@ -234,13 +231,14 @@ impl<K, V> HashMap<K, V> {
         effects [no_alloc]
     {
         if self.cap > 0 {
+            let drop_kv = needs_drop::<K>() || needs_drop::<V>()
             let ksz = sizeof(K)
             let vsz = sizeof(V)
             let mut i: i64 = 0
             while i < self.cap {
                 let mut st: u8 = 0
                 unsafe { st = ptr_read_u8(self.states, i) }
-                if st == 1 {
+                if st == 1 && drop_kv {
                     unsafe {
                         drop_in_place::<K>(ptr_add(self.keys, i * ksz))
                         drop_in_place::<V>(ptr_add(self.vals, i * vsz))
@@ -400,8 +398,28 @@ impl<K, V> HashMap<K, V> {
     pub fn contains_key(&self, key: K) -> bool
         effects [no_alloc]
     {
-        let r = self.get(key)
-        return r.is_some()
+        if self.cap == 0 { return false }
+        let ksz = sizeof(K)
+        let mask = (self.cap - 1) as u64
+        let h = hash_key::<K>(&key)
+        let mut slot = (h & mask) as i64
+        let mut probes: i64 = 0
+        while probes < self.cap {
+            let mut st: u8 = 0
+            unsafe { st = ptr_read_u8(self.states, slot) }
+            if st == 0 { return false }
+            if st == 1 {
+                unsafe {
+                    let kp = ptr_add(self.keys, slot * ksz)
+                    if eq_key::<K>(kp, &key) {
+                        return true
+                    }
+                }
+            }
+            slot = ((slot + 1) as u64 & mask) as i64
+            probes += 1
+        }
+        return false
     }
 
     pub fn remove(&mut self, key: K) -> Option<V>
@@ -441,7 +459,9 @@ impl<K, V> Drop for HashMap<K, V> {
         effects [alloc]
     {
         if self.cap > 0 {
-            self.clear()
+            if needs_drop::<K>() || needs_drop::<V>() {
+                self.clear()
+            }
             unsafe {
                 free_bytes(self.states)
                 free_bytes(self.keys)

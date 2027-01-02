@@ -1,0 +1,15 @@
+module eval::t36
+
+use std::json
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let rc = json_validate("{\"id\":7,\"active\":true}")
+    if rc == 0 {
+        print_i64(1)
+    } else {
+        print_i64(0)
+    }
+    return 0
+}

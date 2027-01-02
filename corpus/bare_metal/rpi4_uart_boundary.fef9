@@ -1,0 +1,33 @@
+module corpus::bare_metal::rpi4_uart_boundary
+
+// MODE: bare
+// Raspberry Pi 4 Mini-UART register wrapper with explicit alignment and SAFETY contracts.
+
+const AUX_MU_IO_REG: u64 = 0xFE215040
+const AUX_MU_LSR_REG: u64 = 0xFE215054
+
+pub fn mmio_write_aligned(addr: u64, value: u32)
+    effects [hw_io]
+    pre { (addr & 3) == 0 }
+{
+    // SAFETY: `pre` enforces 4-byte alignment; caller passes a valid BCM2711 peripheral register address.
+    unsafe { mmio_write32(addr, value) }
+}
+
+pub fn mmio_read_aligned(addr: u64) -> u32
+    effects [hw_io]
+    pre { (addr & 3) == 0 }
+{
+    // SAFETY: `pre` enforces 4-byte alignment; caller passes a valid BCM2711 peripheral register address.
+    unsafe { return mmio_read32(addr) }
+}
+
+pub fn uart_put_byte(ch: u8)
+    effects [hw_io]
+{
+    while (mmio_read_aligned(AUX_MU_LSR_REG) & 0x20) == 0 {
+        // SAFETY: `wfe` suspends core until next event with no memory side effects.
+        unsafe { wfe() }
+    }
+    mmio_write_aligned(AUX_MU_IO_REG, ch as u32)
+}

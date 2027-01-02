@@ -1,0 +1,26 @@
+module eval::t25
+
+enum Calc {
+    Add(i64, i64),
+    Sub(i64, i64),
+    Zero
+}
+
+pub fn eval_calc(c: Calc) -> i64
+    effects [no_alloc]
+{
+    match c {
+        Calc::Add(a, b) => { return a + b }
+        Calc::Sub(a, b) => { return a - b }
+        Calc::Zero => { return 0 }
+    }
+}
+
+@test
+pub fn test_eval_calc()
+    effects [no_alloc]
+{
+    if eval_calc(Calc::Add(20, 22)) != 42 { return }
+    if eval_calc(Calc::Sub(50, 8)) != 42 { return }
+    if eval_calc(Calc::Zero) != 0 { return }
+}

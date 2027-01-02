@@ -11,7 +11,7 @@ use fef9c::debuginfo::{DebugFormat, DebugInfoBuilder};
 use fef9c::diag::{byte_range_to_span, enrich_diagnostics, render_json_diag};
 use fef9c::driver::{BuildConfig, build_native_timed, build_native_with_cpu};
 use fef9c::effects::{EffectChecker, load_fef9_toml_ceiling};
-use fef9c::ffi_audit::{Lockfile, audit_program};
+use fef9c::ffi_audit::{Lockfile, audit_boundaries, audit_program};
 use fef9c::fmt_lint::{FmtExpr, FmtFn, FmtProgram, FmtStmt, Formatter, Linter};
 use fef9c::frontend::{parse_file, parse_file_timed, parse_source};
 use fef9c::modules::build_incremental;
@@ -34,6 +34,7 @@ fn main() {
     let bare = args.iter().any(|a| a == "--mode=bare");
     let ub_mode_bare = args.iter().any(|a| a == "--ub-mode=bare");
     let release = args.iter().any(|a| a == "--release");
+    let fp_contract_fast = args.iter().any(|a| a == "--fp-contract=fast");
     let format_opt = find_flag_value(&args, "--format", "--format=");
     let json = match format_opt {
         Some("json") => true,
@@ -53,6 +54,14 @@ fn main() {
     let fmt_check = args.iter().any(|a| a == "--check");
     let fmt_write = args.iter().any(|a| a == "--write" || a == "-w");
     let lint_strict = args.iter().any(|a| a == "--strict");
+    let with_lint = args.iter().any(|a| a == "--with-lint");
+    let test_fast = args.iter().any(|a| a == "--fast");
+    let test_native = args.iter().any(|a| a == "--native");
+    let max_steps: usize = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--max-steps="))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(500_000);
     let profile_phases = args.iter().any(|a| a == "--profile-phases");
     let mode = if bare { CompileMode::Bare } else { CompileMode::Managed };
 
@@ -86,11 +95,12 @@ fn main() {
         "--version" | "-V" | "version" => {
             println!("fef9c {}", env!("CARGO_PKG_VERSION"));
         }
-        "check"       => cmd_check(rest, mode, json, locked, ceiling_override.as_deref(), profile_phases),
-        "emit-ir"     => cmd_emit_ir(rest, target, mode, debug_info, check_ub, locked, ceiling_override.as_deref(), profile_phases),
-        "build"       => cmd_build(rest, target, target_cpu, mode, release, gui, debug_info, check_ub, locked, incremental, ceiling_override.as_deref(), profile_phases),
-        "run"         => cmd_run(rest, target, target_cpu, release, gui, debug_info, check_ub, locked, ceiling_override.as_deref()),
-        "test"        => cmd_test(check_ub, json, locked, rest),
+        "check"       => cmd_check(rest, mode, json, locked, ceiling_override.as_deref(), profile_phases, with_lint, lint_strict),
+        "audit"       => cmd_audit(rest, mode, json, lint_strict),
+        "emit-ir"     => cmd_emit_ir(rest, target, mode, release, fp_contract_fast, debug_info, check_ub, locked, ceiling_override.as_deref(), profile_phases),
+        "build"       => cmd_build(rest, target, target_cpu, mode, release, fp_contract_fast, gui, debug_info, check_ub, locked, incremental, ceiling_override.as_deref(), profile_phases),
+        "run"         => cmd_run(rest, target, target_cpu, release, fp_contract_fast, gui, debug_info, check_ub, locked, ceiling_override.as_deref()),
+        "test"        => cmd_test(check_ub, json, locked, test_fast && !test_native, with_lint, lint_strict, max_steps, rest),
         "init"        => cmd_pkg_init(rest),
         "new"         => cmd_pkg_new(rest),
         "add"         => cmd_pkg_add(rest),
@@ -118,7 +128,7 @@ fn main() {
         "check-ub"    => cmd_check_ub(),
         "debuginfo"   => cmd_debuginfo(mode),
         "run-all" => {
-            cmd_emit_ir(&[], target, mode, debug_info, false, false, None, false);
+            cmd_emit_ir(&[], target, mode, false, false, debug_info, false, false, None, false);
             cmd_simd_matmul(target);
             cmd_c_abi(target);
             cmd_layout();
@@ -179,6 +189,7 @@ USAGE:
 
 SUBCOMMANDS:
     check [file]  Parse, type-check, effect-check, borrow-check & FFI-audit (or fef9.toml)
+    audit [file]  Explicit boundary audit (unsafe, raw ptr, MMIO, extern \"C\") with --strict/--json
     emit-ir [f]   Emit LLVM 20 IR (.ll) for a .fef9 file (or sample program)
     build [file]  Compile a .fef9 file or fef9.toml package to native EXE/ELF/img
     run [file]    Compile & execute a managed .fef9 program or fef9.toml package
@@ -213,9 +224,14 @@ OPTIONS:
     --profile-phases            Emit per-phase JSON timing breakdown to stderr
     --linker-script=<PATH>      Linker script for --mode=bare
     --raw-bin=<PATH>            Emit raw binary image via rust-objcopy (e.g. kernel8.img)
-    --release                   Compile with -O3/-march=native (managed) or -O2 (bare)
+    --release                   Compile with -O3 (portable x86-64 by default; add --target-cpu=native for host AVX2/FMA) or -O2 (bare)
+    --fp-contract=fast          Allow LLVM IR FMA contraction (`fadd/fsub/fmul contract`; off by default for strict IEEE-754)
     -g, --debug                 Emit DWARF v5 / CodeView PDB debug info metadata
     --check-ub                  Instrument runtime bounds/null/MMIO UB guards
+    --with-lint                 Run strict/canonical linter in `check` or `test --fast`
+    --fast                      Execute pure @test functions in sandboxed AST interpreter (no link)
+    --native                    Force native LLVM compile+link for `fef9c test <file>`
+    --max-steps=<N>             Step limit for `fef9c test --fast` (default: 500000)
     --locked                    Verify SHA-256 digests against fef9.lock.json (E0903)
     --effect-ceiling=a,b,c      Override fef9.toml effect ceiling
     --effect-inlay-hints        Emit inferred effect inlay hints in `fef9c lsp`
@@ -395,7 +411,16 @@ fn resolve_manifest_arg(args: &[String]) -> Option<PathBuf> {
     if cwd.exists() { Some(cwd) } else { None }
 }
 
-fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceiling_override: Option<&[String]>, profile_phases: bool) {
+fn cmd_check(
+    args: &[String],
+    mode: CompileMode,
+    json: bool,
+    locked: bool,
+    ceiling_override: Option<&[String]>,
+    profile_phases: bool,
+    with_lint: bool,
+    lint_strict: bool,
+) {
     let t_total = std::time::Instant::now();
     let mut pt = PhaseTimings::default();
     let Some(file) = find_positional_file(args) else {
@@ -433,53 +458,86 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
             }
             return;
         }
-        eprintln!("Usage: fef9c check <file.fef9> [--mode=bare] [--format=json] [--json] [--locked] [--effect-ceiling=...]");
+        eprintln!("Usage: fef9c check <file.fef9> [--with-lint] [--strict] [--mode=bare] [--format=json] [--json] [--locked] [--effect-ceiling=...]");
         exit(1);
+    };
+    let src_for_lint = if with_lint { fs::read_to_string(file).unwrap_or_default() } else { String::new() };
+    let (lint_ok, lint_findings) = if with_lint {
+        let (raw_prog, _) = parse_source(&src_for_lint);
+        let rep = Linter::lint_file_full(&raw_prog, &src_for_lint, lint_strict);
+        let raw_f: Vec<serde_json::Value> = rep.findings.iter().map(|f| serde_json::to_value(f).unwrap()).collect();
+        let enriched_f = enrich_diagnostics(raw_f, file, &src_for_lint);
+        (rep.ok, enriched_f)
+    } else {
+        (true, Vec::new())
     };
     match check_pipeline_timed(Path::new(file), mode, locked, ceiling_override, &mut pt) {
         Ok(prog) => {
             if profile_phases {
                 pt.emit_stderr(t_total.elapsed().as_secs_f64() * 1000.0);
             }
+            let overall_ok = !with_lint || lint_ok;
             if json {
+                let mut obj = serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": overall_ok,
+                    "file": file,
+                    "functions": prog.all_functions().len(),
+                    "structs": prog.structs.len(),
+                    "impls": prog.impls.len(),
+                    "error_count": 0,
+                    "errors": []
+                });
+                if with_lint {
+                    let map = obj.as_object_mut().unwrap();
+                    map.insert("lint_ok".into(), serde_json::json!(lint_ok));
+                    map.insert("lint_count".into(), serde_json::json!(lint_findings.len()));
+                    map.insert("lint_findings".into(), serde_json::Value::Array(lint_findings.clone()));
+                }
+                println!("{}", obj);
+            } else if overall_ok {
                 println!(
-                    "{}",
-                    serde_json::json!({
-                        "schema_version": "1.0",
-                        "ok": true, "file": file,
-                        "functions": prog.all_functions().len(),
-                        "structs": prog.structs.len(),
-                        "impls": prog.impls.len(),
-                        "error_count": 0,
-                        "errors": []
-                    })
-                );
-            } else {
-                println!(
-                    "[check] OK: {} ({} structs, {} enums, {} statics, {} impls, {} fns)",
+                    "[check] OK: {} ({} structs, {} enums, {} statics, {} impls, {} fns{})",
                     file,
                     prog.structs.len(),
                     prog.enums.len(),
                     prog.statics.len(),
                     prog.impls.len(),
-                    prog.all_functions().len()
+                    prog.all_functions().len(),
+                    if with_lint { format!(", lint={} finding(s)", lint_findings.len()) } else { String::new() }
                 );
+            } else {
+                eprintln!("[check] LINT FAILED with {} finding(s):", lint_findings.len());
+                for f in &lint_findings {
+                    eprint!("{}", render_json_diag(f, file, Some(&src_for_lint)));
+                }
+            }
+            if !overall_ok {
+                exit(1);
             }
         }
         Err(errs) => {
-            let src = fs::read_to_string(file).unwrap_or_default();
+            let src = if with_lint {
+                src_for_lint.clone()
+            } else {
+                fs::read_to_string(file).unwrap_or_default()
+            };
             let enriched = enrich_diagnostics(errs, file, &src);
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "schema_version": "1.0",
-                        "ok": false,
-                        "file": file,
-                        "error_count": enriched.len(),
-                        "errors": enriched
-                    })
-                );
+                let mut obj = serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": false,
+                    "file": file,
+                    "error_count": enriched.len(),
+                    "errors": enriched
+                });
+                if with_lint {
+                    let map = obj.as_object_mut().unwrap();
+                    map.insert("lint_ok".into(), serde_json::json!(lint_ok));
+                    map.insert("lint_count".into(), serde_json::json!(lint_findings.len()));
+                    map.insert("lint_findings".into(), serde_json::Value::Array(lint_findings));
+                }
+                println!("{}", obj);
             } else {
                 eprintln!("[check] FAILED with {} error(s):", enriched.len());
                 for e in &enriched {
@@ -491,7 +549,88 @@ fn cmd_check(args: &[String], mode: CompileMode, json: bool, locked: bool, ceili
     }
 }
 
-fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: bool, check_ub: bool, locked: bool, ceiling_override: Option<&[String]>, profile_phases: bool) {
+fn cmd_audit(args: &[String], mode: CompileMode, json: bool, strict: bool) {
+    let Some(file) = find_positional_file(args) else {
+        eprintln!("Usage: fef9c audit <file.fef9|.f9> [--strict] [--mode=bare] [--format=json]");
+        exit(1);
+    };
+    let path = Path::new(file);
+    let src = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": false,
+                    "file": file,
+                    "errors": [{ "code": "E0001", "severity": "error", "stage": "io", "message": e.to_string() }]
+                }));
+            } else {
+                eprintln!("[audit] Failed to read `{}`: {}", file, e);
+            }
+            exit(1);
+        }
+    };
+    let (raw_prog, parse_diags) = match parse_file(path) {
+        Ok(r) => r,
+        Err(e) => {
+            if json {
+                println!("{}", serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": false,
+                    "file": file,
+                    "errors": [{ "code": "E0001", "severity": "error", "stage": "parser", "message": e }]
+                }));
+            } else {
+                eprintln!("[audit] Parse failed: {}", e);
+            }
+            exit(1);
+        }
+    };
+    if let Some(d) = parse_diags.iter().find(|d| d.severity == "error") {
+        let errs = enrich_diagnostics(vec![serde_json::to_value(d).unwrap()], file, &src);
+        if json {
+            println!("{}", serde_json::json!({
+                "schema_version": "1.0",
+                "ok": false,
+                "file": file,
+                "errors": errs
+            }));
+        } else {
+            eprintln!("[audit] Parse error: [{}] {}", d.code, d.message);
+        }
+        exit(1);
+    }
+    let prog = monomorphize_program(&raw_prog).unwrap_or(raw_prog);
+    let report = audit_boundaries(&prog, file, &src, mode, strict);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else {
+        let cs = &report.capability_summary;
+        println!(
+            "[audit] {} {}: fns={} (safe={}, unsafe={}), unsafe_blocks={}, externs={}, raw_ops={}, undoc_unsafe={}, undoc_extern={}, effects=[{}]",
+            if report.ok { "OK" } else { "FAILED" },
+            file,
+            cs.total_fns,
+            cs.safe_fns,
+            cs.unsafe_fns,
+            cs.unsafe_block_count,
+            cs.extern_count,
+            cs.raw_op_count,
+            cs.undocumented_unsafe_count,
+            cs.undocumented_extern_count,
+            cs.effects_used.join(", ")
+        );
+        for e in &report.errors {
+            eprint!("{}", render_json_diag(e, file, Some(&src)));
+        }
+    }
+    if !report.ok {
+        exit(1);
+    }
+}
+
+fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, release: bool, fp_contract_fast: bool, debug_info: bool, check_ub: bool, locked: bool, ceiling_override: Option<&[String]>, profile_phases: bool) {
     let t_total = std::time::Instant::now();
     let mut pt = PhaseTimings::default();
     let out_path = find_flag_value(args, "-o", "--out=").unwrap_or("out.ll");
@@ -534,7 +673,9 @@ fn cmd_emit_ir(args: &[String], target: &str, mode: CompileMode, debug_info: boo
     };
     let mut emitter = LlvmEmitter::new(target, mode)
         .with_debug(debug_info)
-        .with_ub_checks(check_ub);
+        .with_ub_checks(check_ub)
+        .with_release(release)
+        .with_fp_contract_fast(fp_contract_fast);
     if let Some(file) = find_positional_file(args) {
         emitter = emitter.with_source_file(Path::new(file));
     }
@@ -565,6 +706,7 @@ fn cmd_build(
     target_cpu: Option<&str>,
     mode: CompileMode,
     release: bool,
+    fp_contract_fast: bool,
     gui: bool,
     debug_info: bool,
     check_ub: bool,
@@ -635,6 +777,8 @@ fn cmd_build(
         .with_debug(debug_info)
         .with_source_file(src_path)
         .with_ub_checks(check_ub)
+        .with_release(release)
+        .with_fp_contract_fast(fp_contract_fast)
         .emit_program_checked(&prog)
     {
         Ok(ir) => ir,
@@ -689,6 +833,7 @@ fn cmd_run(
     target: &str,
     target_cpu: Option<&str>,
     release: bool,
+    fp_contract_fast: bool,
     gui: bool,
     debug_info: bool,
     check_ub: bool,
@@ -729,6 +874,8 @@ fn cmd_run(
         .with_debug(debug_info)
         .with_source_file(src_path)
         .with_ub_checks(check_ub)
+        .with_release(release)
+        .with_fp_contract_fast(fp_contract_fast)
         .emit_program_checked(&prog)
     {
         Ok(ir) => ir,
@@ -761,10 +908,42 @@ fn cmd_run(
     exit(status.code().unwrap_or(1));
 }
 
-fn cmd_test(check_ub: bool, _json: bool, locked: bool, args: &[String]) {
+fn cmd_test(
+    check_ub: bool,
+    _json: bool,
+    locked: bool,
+    fast: bool,
+    with_lint: bool,
+    lint_strict: bool,
+    max_steps: usize,
+    args: &[String],
+) {
     let runner = TestRunner::new(check_ub);
     if let Some(file) = find_positional_file(args) {
-        match runner.run_file_tests(Path::new(file)) {
+        if with_lint {
+            let raw_src = fs::read_to_string(file).unwrap_or_default();
+            let (raw_prog, _) = parse_source(&raw_src);
+            let rep = Linter::lint_file_full(&raw_prog, &raw_src, lint_strict);
+            if !rep.ok {
+                let raw_f: Vec<serde_json::Value> = rep.findings.iter().map(|f| serde_json::to_value(f).unwrap()).collect();
+                let enriched = enrich_diagnostics(raw_f, file, &raw_src);
+                println!("{}", serde_json::json!({
+                    "schema_version": "1.0",
+                    "ok": false,
+                    "execution_mode": if fast { "fast_ast" } else { "native" },
+                    "linker_invoked": false,
+                    "lint_ok": false,
+                    "lint_findings": enriched
+                }));
+                exit(1);
+            }
+        }
+        let res = if fast {
+            runner.run_file_tests_fast(Path::new(file), max_steps)
+        } else {
+            runner.run_file_tests(Path::new(file))
+        };
+        match res {
             Ok(report) => {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap());
                 if !report.ok {

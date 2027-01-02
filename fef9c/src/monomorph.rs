@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::sync::{Mutex, OnceLock};
 use serde::Serialize;
 use crate::async_lower::lower_async_program;
 use crate::frontend::{parse_source, resolve_std_module};
@@ -268,10 +269,35 @@ fn prelude_result_impl() -> ImplDecl {
 }
 
 fn load_std_source(mod_name: &str) -> Option<Program> {
-    let p = resolve_std_module(mod_name)?;
-    let src = fs::read_to_string(&p).ok()?;
-    let (prog, _diags) = parse_source(&src);
-    Some(prog)
+    static STD_AST_CACHE: OnceLock<Mutex<HashMap<String, Option<Program>>>> = OnceLock::new();
+    let cache = STD_AST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(mod_name) {
+            return cached.clone();
+        }
+    }
+    let parsed = resolve_std_module(mod_name)
+        .and_then(|p| fs::read_to_string(&p).ok())
+        .map(|src| parse_source(&src).0);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(mod_name.to_string(), parsed.clone());
+    }
+    parsed
+}
+
+fn load_json_derive_helpers() -> Program {
+    static JSON_DERIVE_CACHE: OnceLock<Program> = OnceLock::new();
+    JSON_DERIVE_CACHE
+        .get_or_init(|| {
+            let (helpers, h_diags) = parse_source(json_derive_helpers_source());
+            debug_assert!(
+                h_diags.iter().all(|d| d.severity != "error"),
+                "json_derive_helpers_source parse errors: {:?}",
+                h_diags
+            );
+            helpers
+        })
+        .clone()
 }
 
 #[allow(dead_code)]
@@ -1774,31 +1800,42 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
         lower_async_program(&mut aug);
     }
 
-    let impl_already_flattened = |aug: &Program, imp: &ImplDecl| -> bool {
+    let mut seen_fns: HashSet<String> = aug.functions.iter().map(|f| f.name.clone()).collect();
+    let mut seen_structs: HashSet<String> = aug.structs.iter().map(|s| s.name.clone()).collect();
+    let mut seen_enums: HashSet<String> = aug.enums.iter().map(|e| e.name.clone()).collect();
+    let mut seen_statics: HashSet<String> = aug.statics.iter().map(|s| s.name.clone()).collect();
+    let mut seen_impls: HashSet<(String, Option<String>)> = aug
+        .impls
+        .iter()
+        .map(|i| (i.target.clone(), i.trait_name.clone()))
+        .collect();
+
+    let impl_already_flattened = |seen_fns: &HashSet<String>, imp: &ImplDecl| -> bool {
         imp.generics.is_empty()
             && !imp.methods.is_empty()
-            && imp.methods.iter().all(|m| aug.functions.iter().any(|f| f.name == m.name))
+            && imp.methods.iter().all(|m| seen_fns.contains(&m.name))
     };
 
     // Auto-inject pure-FEF9 core `Poll<T>` and `YieldOnce` (zero heap, bare-metal safe)
     if needs.needs_core || needs.has_async {
         if let Some(cp) = load_std_source("core") {
             for e in cp.enums {
-                let already_mono = aug.enums.iter().any(|ee| ee.name.starts_with(&format!("{}__", e.name)));
-                if !already_mono && !aug.enums.iter().any(|ee| ee.name == e.name) {
+                let prefix = format!("{}__", e.name);
+                let already_mono = seen_enums.iter().any(|en| en.starts_with(&prefix));
+                if !already_mono && seen_enums.insert(e.name.clone()) {
                     aug.enums.push(e);
                 }
             }
             for s in cp.structs {
-                if !aug.structs.iter().any(|es| es.name == s.name) {
+                if seen_structs.insert(s.name.clone()) {
                     aug.structs.push(s);
                 }
             }
             for imp in cp.impls {
-                if impl_already_flattened(&aug, &imp) {
+                if impl_already_flattened(&seen_fns, &imp) {
                     continue;
                 }
-                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                if seen_impls.insert((imp.target.clone(), imp.trait_name.clone())) {
                     aug.impls.push(imp);
                 }
             }
@@ -1809,15 +1846,15 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     if needs.needs_sync {
         if let Some(sp) = load_std_source("sync") {
             for s in sp.structs {
-                if !aug.structs.iter().any(|es| es.name == s.name) {
+                if seen_structs.insert(s.name.clone()) {
                     aug.structs.push(s);
                 }
             }
             for imp in sp.impls {
-                if impl_already_flattened(&aug, &imp) {
+                if impl_already_flattened(&seen_fns, &imp) {
                     continue;
                 }
-                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                if seen_impls.insert((imp.target.clone(), imp.trait_name.clone())) {
                     for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::sync".into()); }
                     aug.impls.push(imp);
                 }
@@ -1829,21 +1866,21 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     if needs.needs_thread {
         if let Some(tp) = load_std_source("thread") {
             for s in tp.structs {
-                if !aug.structs.iter().any(|es| es.name == s.name) {
+                if seen_structs.insert(s.name.clone()) {
                     aug.structs.push(s);
                 }
             }
             for imp in tp.impls {
-                if impl_already_flattened(&aug, &imp) {
+                if impl_already_flattened(&seen_fns, &imp) {
                     continue;
                 }
-                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                if seen_impls.insert((imp.target.clone(), imp.trait_name.clone())) {
                     for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::thread".into()); }
                     aug.impls.push(imp);
                 }
             }
             for f in tp.functions {
-                if !aug.functions.iter().any(|ef| ef.name == f.name) {
+                if seen_fns.insert(f.name.clone()) {
                     aug.fn_module.insert(f.name.clone(), "std::thread".into());
                     aug.functions.push(f);
                 }
@@ -1854,15 +1891,20 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     // Auto-inject pure-FEF9 std::string when `String` or `@json` is used
     let has_json = needs.has_json;
     let needs_string = has_json || needs.needs_string;
-    if needs_string && !aug.structs.iter().any(|s| s.name == "String") {
+    if needs_string && !seen_structs.contains("String") {
         if let Some(sp) = load_std_source("string") {
-            for f in &sp.functions { aug.fn_module.insert(f.name.clone(), "std::string".into()); }
+            for f in &sp.functions {
+                aug.fn_module.insert(f.name.clone(), "std::string".into());
+                seen_fns.insert(f.name.clone());
+            }
             for imp in &sp.impls {
-                if !impl_already_flattened(&aug, imp) {
+                if !impl_already_flattened(&seen_fns, imp) {
                     for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::string".into()); }
+                    seen_impls.insert((imp.target.clone(), imp.trait_name.clone()));
                     aug.impls.push(imp.clone());
                 }
             }
+            for s in &sp.structs { seen_structs.insert(s.name.clone()); }
             aug.structs.extend(sp.structs);
             aug.functions.extend(sp.functions);
         }
@@ -1873,15 +1915,15 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     if needs_coll {
         if let Some(cp) = load_std_source("collections") {
             for s in cp.structs {
-                if !aug.structs.iter().any(|es| es.name == s.name) {
+                if seen_structs.insert(s.name.clone()) {
                     aug.structs.push(s);
                 }
             }
             for imp in cp.impls {
-                if impl_already_flattened(&aug, &imp) {
+                if impl_already_flattened(&seen_fns, &imp) {
                     continue;
                 }
-                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                if seen_impls.insert((imp.target.clone(), imp.trait_name.clone())) {
                     for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::collections".into()); }
                     aug.impls.push(imp);
                 }
@@ -1894,26 +1936,26 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
     if needs_arena {
         if let Some(ap) = load_std_source("arena") {
             for st in ap.statics {
-                if !aug.statics.iter().any(|es| es.name == st.name) {
+                if seen_statics.insert(st.name.clone()) {
                     aug.statics.push(st);
                 }
             }
             for s in ap.structs {
-                if !aug.structs.iter().any(|es| es.name == s.name) {
+                if seen_structs.insert(s.name.clone()) {
                     aug.structs.push(s);
                 }
             }
             for imp in ap.impls {
-                if impl_already_flattened(&aug, &imp) {
+                if impl_already_flattened(&seen_fns, &imp) {
                     continue;
                 }
-                if !aug.impls.iter().any(|ei| ei.target == imp.target && ei.trait_name == imp.trait_name) {
+                if seen_impls.insert((imp.target.clone(), imp.trait_name.clone())) {
                     for m in &imp.methods { aug.fn_module.insert(m.name.clone(), "std::arena".into()); }
                     aug.impls.push(imp);
                 }
             }
             for f in ap.functions {
-                if !aug.functions.iter().any(|ef| ef.name == f.name) {
+                if seen_fns.insert(f.name.clone()) {
                     aug.fn_module.insert(f.name.clone(), "std::arena".into());
                     aug.functions.push(f);
                 }
@@ -1923,14 +1965,9 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
 
     // Wire reflection.rs `@json` derive methods for every `@json` struct!
     if has_json {
-        let (helpers, h_diags) = parse_source(json_derive_helpers_source());
-        debug_assert!(
-            h_diags.iter().all(|d| d.severity != "error"),
-            "json_derive_helpers_source parse errors: {:?}",
-            h_diags
-        );
+        let helpers = load_json_derive_helpers();
         for hf in helpers.functions {
-            if !aug.functions.iter().any(|f| f.name == hf.name) {
+            if seen_fns.insert(hf.name.clone()) {
                 aug.fn_module.insert(hf.name.clone(), "std::json_derive".into());
                 aug.functions.push(hf);
             }
@@ -1939,7 +1976,7 @@ pub fn monomorphize_program(program: &Program) -> Result<Program, Vec<MonomorphE
         for js in json_structs {
             let derived = synthesize_json_methods(&js);
             for m in derived {
-                if !aug.functions.iter().any(|f| f.name == m.name) {
+                if seen_fns.insert(m.name.clone()) {
                     aug.fn_module.insert(m.name.clone(), aug.item_origins.get(&js.name).map(|(md, _)| md.clone()).unwrap_or_else(|| "root".into()));
                     aug.functions.push(m);
                 }

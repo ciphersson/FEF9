@@ -1,0 +1,8 @@
+module eval::t55
+
+pub fn say_hi() -> i32
+    effects [io, no_alloc]
+{
+    println_str("hi")
+    return 0
+}

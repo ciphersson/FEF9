@@ -841,13 +841,16 @@ pub fn pool_add_slice(cx: &mut Compiler, buf: ptr, start: i64, slen: i64) -> i64
     let mut slot = (h as i64) & mask
     if slot < 0 { slot = 0 - slot }
     unsafe {
+        let first_b = ptr_read_u8(buf, start)
         loop {
             let cand = ptr_read_u64(cx.pool_ht, slot) as i64
             if cand == 0 { break }
             let cp = ptr_add(cx.pool_data, cand)
-            let clen = cstr_len(cp)
-            if clen == slen && memcmp_bytes(cp, ptr_add(buf, start), slen) == 0 {
-                return cand
+            if ptr_read_u8(cp, 0) == first_b {
+                let clen = cstr_len(cp)
+                if clen == slen && memcmp_bytes(cp, ptr_add(buf, start), slen) == 0 {
+                    return cand
+                }
             }
             slot = (slot + 1) & mask
         }

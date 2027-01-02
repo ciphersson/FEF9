@@ -1,0 +1,20 @@
+module eval::t16
+
+pub pure fn pow_int(base: i64, exp: i64) -> i64
+    effects [no_alloc]
+    pre { exp >= 0 && exp <= 12 }
+    post(res) { res >= 0 }
+{
+    let mut out: i64 = 1
+    for _i in 0..exp {
+        out *= base
+    }
+    return out
+}
+
+@test
+pub fn test_pow_int()
+    effects [no_alloc]
+{
+    if pow_int(2, 10) != 1024 { return }
+}

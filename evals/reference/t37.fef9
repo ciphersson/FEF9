@@ -1,0 +1,25 @@
+module eval::t37
+
+pub pure fn mul2(a: f64[2, 2], b: f64[2, 2]) -> f64[2, 2]
+    effects [no_alloc]
+{
+    return a @ b
+}
+
+@test
+pub fn test_mul2()
+    effects [no_alloc]
+{
+    let mut a: f64[2, 2] = [0.0; 4]
+    a[0, 0] = 1.0
+    a[0, 1] = 2.0
+    a[1, 0] = 3.0
+    a[1, 1] = 4.0
+    let mut b: f64[2, 2] = [0.0; 4]
+    b[0, 0] = 2.0
+    b[0, 1] = 0.0
+    b[1, 0] = 0.0
+    b[1, 1] = 2.0
+    let c = mul2(a, b)
+    if (c[0, 0] as i64) != 2 || (c[1, 1] as i64) != 8 { return }
+}

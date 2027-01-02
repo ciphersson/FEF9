@@ -6990,3 +6990,216 @@ fn borrow_adversarial_suite_all_soundness_holes_closed() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn toolchain_323_one_command_check_with_lint_and_fast_sandbox_test() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tmp = std::env::temp_dir().join("fef9c_test_323");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. One-command check --with-lint --strict on clean file completes in < 1000 ms
+    let t0 = std::time::Instant::now();
+    let chk_out = Command::new(compiler)
+        .args(["check", root.join("examples/hello.fef9").to_str().unwrap(), "--with-lint", "--strict", "--format=json"])
+        .output()
+        .expect("run check --with-lint");
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(chk_out.status.success(), "check --with-lint failed: {}{}", String::from_utf8_lossy(&chk_out.stdout), String::from_utf8_lossy(&chk_out.stderr));
+    let cj: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&chk_out.stdout)).expect("json");
+    assert_eq!(cj["ok"], true);
+    assert_eq!(cj["lint_ok"], true);
+    assert_eq!(cj["lint_count"], 0);
+    assert!(elapsed_ms < 1000, "check --with-lint took {} ms (expected < 1000 ms)", elapsed_ms);
+
+    // 2. Dirty file fails --with-lint --strict with enriched lint_findings + fix patch
+    let dirty = tmp.join("dirty.fef9");
+    fs::write(&dirty, "pub fn BadName() -> i32\n    effects [no_alloc]\n{\n    let unused = 1\n    return 0\n}\n").unwrap();
+    let d_out = Command::new(compiler)
+        .args(["check", dirty.to_str().unwrap(), "--with-lint", "--strict", "--format=json"])
+        .output()
+        .expect("run dirty check --with-lint");
+    assert!(!d_out.status.success(), "expected strict lint failure");
+    let dj: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&d_out.stdout)).expect("dirty json");
+    assert_eq!(dj["ok"], false);
+    assert_eq!(dj["lint_ok"], false);
+    assert!(dj["lint_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(dj["lint_findings"][0]["fix"].is_object());
+
+    // 3. Fast sandboxed zero-linker tests on examples/hello.fef9 and tests/native/test_core_language.fef9
+    for rel in ["examples/hello.fef9", "tests/native/test_core_language.fef9"] {
+        let tf0 = std::time::Instant::now();
+        let tout = Command::new(compiler)
+            .args(["test", root.join(rel).to_str().unwrap(), "--fast", "--check-ub"])
+            .output()
+            .expect("run fast test");
+        let t_ms = tf0.elapsed().as_millis();
+        assert!(tout.status.success(), "fast test failed on {}: {}{}", rel, String::from_utf8_lossy(&tout.stdout), String::from_utf8_lossy(&tout.stderr));
+        let tj: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&tout.stdout)).expect("test json");
+        assert_eq!(tj["ok"], true);
+        assert_eq!(tj["execution_mode"], "fast_ast");
+        assert_eq!(tj["linker_invoked"], false);
+        assert!(t_ms < 1000, "fast test on {} took {} ms", rel, t_ms);
+    }
+
+    // 4. Signed i64 overflow triggers E0706 under --fast --check-ub
+    let ovf = tmp.join("ovf.fef9");
+    fs::write(&ovf, "module t::ovf\n@test\npub fn test_ovf() effects [no_alloc] {\n    let a: i64 = 9223372036854775807\n    let _b = a + 1\n}\n").unwrap();
+    let o_out = Command::new(compiler).args(["test", ovf.to_str().unwrap(), "--fast", "--check-ub"]).output().expect("ovf");
+    assert!(!o_out.status.success());
+    assert!(String::from_utf8_lossy(&o_out.stdout).contains("E0706"), "expected E0706: {}", String::from_utf8_lossy(&o_out.stdout));
+
+    // 5. Precondition failure triggers E0601
+    let pre = tmp.join("pre_fail.fef9");
+    fs::write(&pre, "module t::pre_chk\npub fn need_pos(x: i64) -> i64\n    effects [no_alloc]\n    pre { x > 0 }\n{\n    return x\n}\n@test\npub fn test_pre()\n    effects [no_alloc]\n{\n    let _v = need_pos(-1)\n}\n").unwrap();
+    let p_out = Command::new(compiler).args(["test", pre.to_str().unwrap(), "--fast", "--check-ub"]).output().expect("pre");
+    assert!(!p_out.status.success());
+    let p_txt = format!("{}{}", String::from_utf8_lossy(&p_out.stdout), String::from_utf8_lossy(&p_out.stderr));
+    assert!(p_txt.contains("E0601"), "expected E0601: {}", p_txt);
+
+    // 6. Infinite loop hits E0802 step limit cleanly
+    let inf = tmp.join("inf.fef9");
+    fs::write(&inf, "module t::inf\n@test\npub fn test_inf() effects [no_alloc] {\n    loop {}\n}\n").unwrap();
+    let i_out = Command::new(compiler).args(["test", inf.to_str().unwrap(), "--fast", "--max-steps=5000"]).output().expect("inf");
+    assert!(!i_out.status.success());
+    assert!(String::from_utf8_lossy(&i_out.stdout).contains("E0802"), "expected E0802: {}", String::from_utf8_lossy(&i_out.stdout));
+
+    // 7. Unsafe block returns NeedsNative without invoking linker
+    let uns = tmp.join("uns.fef9");
+    fs::write(&uns, "module t::uns\n@test\npub fn test_uns() effects [no_alloc] {\n    let p = u64_to_ptr(0)\n    unsafe { let _b = ptr_read_u8(p, 0) }\n}\n").unwrap();
+    let u_out = Command::new(compiler).args(["test", uns.to_str().unwrap(), "--fast"]).output().expect("uns");
+    assert!(!u_out.status.success());
+    let u_txt = String::from_utf8_lossy(&u_out.stdout);
+    assert!(u_txt.contains("NeedsNative") && u_txt.contains("\"linker_invoked\": false"), "unexpected: {}", u_txt);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn boundary_contracts_324_audit_json_strict_and_f9_modules() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tmp = std::env::temp_dir().join("fef9c_test_324");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Bare-metal kernel audit lists unsafe blocks and MMIO ops with line/col
+    let k_out = Command::new(compiler)
+        .args(["audit", root.join("kernel/hello_rpi4.fef9").to_str().unwrap(), "--mode=bare", "--format=json"])
+        .output()
+        .expect("audit rpi4");
+    assert!(k_out.status.success(), "non-strict audit failed: {}{}", String::from_utf8_lossy(&k_out.stdout), String::from_utf8_lossy(&k_out.stderr));
+    let kj: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&k_out.stdout)).expect("json");
+    assert_eq!(kj["ok"], true);
+    assert!(kj["capability_summary"]["unsafe_block_count"].as_u64().unwrap() >= 1);
+    assert!(kj["capability_summary"]["raw_op_count"].as_u64().unwrap() >= 1);
+    assert!(kj["unsafe_blocks"][0]["location"]["line"].as_u64().unwrap() > 0);
+    assert!(kj["unsafe_blocks"][0]["location"]["col"].as_u64().unwrap() > 0);
+
+    // 2. Undocumented unsafe and extern fail --strict with E0904 and E0905 + fix patches
+    let bad = tmp.join("undoc.f9");
+    fs::write(
+        &bad,
+        "module t::undoc\nextern \"C\" fn puts(s: ptr) -> i32\npub fn call_puts(s: ptr) -> i32\n    effects [ffi]\n{\n    unsafe { return puts(s) }\n}\n",
+    ).unwrap();
+    let b_out = Command::new(compiler)
+        .args(["audit", bad.to_str().unwrap(), "--strict", "--format=json"])
+        .output()
+        .expect("strict audit undoc");
+    assert!(!b_out.status.success());
+    let bj: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&b_out.stdout)).expect("bad json");
+    let errs = bj["errors"].as_array().unwrap();
+    assert!(errs.iter().any(|e| e["code"] == "E0904" && e["fix"].is_object()), "missing E0904: {}", bj);
+    assert!(errs.iter().any(|e| e["code"] == "E0905" && e["fix"].is_object()), "missing E0905: {}", bj);
+
+    // 3. .f9 submodule resolution works natively via `mod`
+    let sub_dir = tmp.join("mod_f9");
+    fs::create_dir_all(&sub_dir).unwrap();
+    fs::write(sub_dir.join("helper.f9"), "pub fn seven() -> i64 effects [no_alloc] { return 7 }\n").unwrap();
+    let main_f9 = sub_dir.join("main.fef9");
+    fs::write(&main_f9, "mod helper\npub fn main() -> i32 effects [no_alloc] { return helper__seven() as i32 }\n").unwrap();
+    let m_out = Command::new(compiler).args(["check", main_f9.to_str().unwrap()]).output().expect("check mod .f9");
+    assert!(m_out.status.success(), ".f9 submodule failed: {}{}", String::from_utf8_lossy(&m_out.stdout), String::from_utf8_lossy(&m_out.stderr));
+
+    // 4. Documented security and bare-metal corpus modules pass strict audit cleanly
+    for (rel, extra) in [
+        ("corpus/security/libfef9_sec_core.f9", &[][..]),
+        ("corpus/security/fef9_recon.f9", &[][..]),
+        ("corpus/bare_metal/rpi4_uart_boundary.fef9", &["--mode=bare"][..]),
+    ] {
+        let mut cmd = Command::new(compiler);
+        cmd.arg("audit").arg(root.join(rel)).args(extra).args(["--strict", "--format=json"]);
+        let out = cmd.output().expect("audit corpus");
+        assert!(out.status.success(), "strict audit failed on {}: {}{}", rel, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let j: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("corpus audit json");
+        assert_eq!(j["ok"], true);
+        assert_eq!(j["capability_summary"]["undocumented_unsafe_count"], 0);
+        assert_eq!(j["capability_summary"]["undocumented_extern_count"], 0);
+        assert_eq!(j["capability_summary"]["strict_clean"], true);
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn corpus_and_eval_suite_325_verified() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_fef9c"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+
+    // 1. All 7 corpus modules pass strict check+lint and strict audit
+    let corpus_cases: &[(&str, bool, bool)] = &[
+        ("corpus/security/libfef9_sec_core.f9", false, true),
+        ("corpus/security/fef9_recon.f9", false, true),
+        ("corpus/crypto_net/hmac_token_verifier.fef9", false, false),
+        ("corpus/desktop/weather_66434_core.fef9", false, true),
+        ("corpus/desktop/task_monitor_core.fef9", false, true),
+        ("corpus/numeric/arena_matrix_pipeline.fef9", false, true),
+        ("corpus/bare_metal/rpi4_uart_boundary.fef9", true, false),
+    ];
+    for (rel, is_bare, run_fast_test) in corpus_cases {
+        let p = root.join(rel);
+        let mut chk = Command::new(compiler);
+        chk.args(["check", p.to_str().unwrap(), "--with-lint", "--strict", "--format=json"]);
+        if *is_bare { chk.arg("--mode=bare"); }
+        let co = chk.output().expect("check corpus");
+        assert!(co.status.success(), "check failed {}: {}{}", rel, String::from_utf8_lossy(&co.stdout), String::from_utf8_lossy(&co.stderr));
+
+        let mut aud = Command::new(compiler);
+        aud.args(["audit", p.to_str().unwrap(), "--strict", "--format=json"]);
+        if *is_bare { aud.arg("--mode=bare"); }
+        let ao = aud.output().expect("audit corpus");
+        assert!(ao.status.success(), "audit failed {}: {}{}", rel, String::from_utf8_lossy(&ao.stdout), String::from_utf8_lossy(&ao.stderr));
+
+        if *run_fast_test {
+            let to = Command::new(compiler)
+                .args(["test", p.to_str().unwrap(), "--fast", "--check-ub"])
+                .output()
+                .expect("fast test corpus");
+            assert!(to.status.success(), "fast test failed {}: {}{}", rel, String::from_utf8_lossy(&to.stdout), String::from_utf8_lossy(&to.stderr));
+        }
+    }
+
+    // 2. Verify evals/tasks.json has >= 60 tasks across 10 categories
+    let tasks_json: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(root.join("evals/tasks.json")).expect("read evals/tasks.json"),
+    ).expect("parse tasks.json");
+    let tasks = tasks_json["tasks"].as_array().unwrap();
+    assert!(tasks.len() >= 60, "expected >= 60 eval tasks, got {}", tasks.len());
+
+    // 3. Run offline 60-task eval suite against reference solutions
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let ev = Command::new(py)
+        .arg(root.join("evals/run_eval.py"))
+        .args(["--mode", "reference", "--compiler", compiler.to_str().unwrap()])
+        .current_dir(root)
+        .output()
+        .expect("run eval suite");
+    assert!(
+        ev.status.success(),
+        "eval suite failed:\n{}\n{}",
+        String::from_utf8_lossy(&ev.stdout),
+        String::from_utf8_lossy(&ev.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ev.stdout).contains("60/60 passed"), "unexpected eval output: {}", String::from_utf8_lossy(&ev.stdout));
+}

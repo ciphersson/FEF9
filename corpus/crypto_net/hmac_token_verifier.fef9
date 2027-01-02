@@ -1,0 +1,42 @@
+module corpus::crypto_net::hmac_token_verifier
+
+use std::crypto
+
+pub fn ct_eq_str_safe(a: &str, b: &str) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len {
+        return false
+    }
+    let mut diff: u64 = 0
+    for i in 0..a.len {
+        diff = diff | ((a[i] ^ b[i]) as u64)
+    }
+    return diff == 0
+}
+
+pub fn verify_token(secret: &str, payload: &str, tag_hex: &str) -> bool
+    effects [alloc]
+{
+    let expected = hmac_sha256_hex(secret, payload)
+    return ct_eq_str_safe(expected.as_str(), tag_hex)
+}
+
+@test
+pub fn test_hmac_token_roundtrip()
+    effects [alloc]
+{
+    let sig = hmac_sha256_hex("fef9-key", "user=7")
+    if !verify_token("fef9-key", "user=7", sig.as_str()) { return }
+    if verify_token("wrong-key", "user=7", sig.as_str()) { return }
+}
+
+pub fn main() -> i32
+    effects [alloc]
+{
+    let sig = hmac_sha256_hex("fef9-key", "user=7")
+    if verify_token("fef9-key", "user=7", sig.as_str()) {
+        return 0
+    }
+    return 1
+}

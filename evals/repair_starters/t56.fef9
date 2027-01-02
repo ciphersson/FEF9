@@ -1,0 +1,7 @@
+module eval::t56
+
+pub fn peek(p: ptr) -> u8
+    effects [no_alloc]
+{
+    return ptr_read_u8(p, 0)
+}

@@ -1,0 +1,17 @@
+module eval::t46
+
+pub async fn double_yield(x: i64) -> i64
+    effects [no_alloc]
+{
+    let _a = YieldOnce::new().await
+    let _b = YieldOnce::new().await
+    return x + 10
+}
+
+pub fn main() -> i32
+    effects [io]
+{
+    let res = block_on(double_yield(32))
+    print_i64(res)
+    return 0
+}

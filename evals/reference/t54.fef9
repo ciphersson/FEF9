@@ -1,0 +1,10 @@
+module eval::t54
+
+// MODE: bare
+
+pub fn idle_wait()
+    effects [hw_io]
+{
+    // SAFETY: `wfe` waits for an event without touching memory.
+    unsafe { wfe() }
+}

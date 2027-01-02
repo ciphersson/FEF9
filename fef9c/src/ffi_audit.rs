@@ -436,3 +436,472 @@ impl Lockfile {
         serde_json::to_string_pretty(self).unwrap()
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundaryLocation {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditedExtern {
+    pub name: String,
+    pub params: usize,
+    pub ret_type: String,
+    pub is_variadic: bool,
+    pub location: BoundaryLocation,
+    pub documented: bool,
+    pub contract_comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditedUnsafeBlock {
+    pub function: String,
+    pub is_pub: bool,
+    pub declared_effects: Vec<String>,
+    pub has_pre_contract: bool,
+    pub location: BoundaryLocation,
+    pub documented: bool,
+    pub safety_comment: Option<String>,
+    pub raw_ops_inside: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditedRawOp {
+    pub function: String,
+    pub op: String,
+    pub kind: &'static str,
+    pub in_unsafe: bool,
+    pub location: BoundaryLocation,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CapabilitySummary {
+    pub total_fns: usize,
+    pub safe_fns: usize,
+    pub unsafe_fns: usize,
+    pub unsafe_block_count: usize,
+    pub extern_count: usize,
+    pub raw_op_count: usize,
+    pub effects_used: Vec<String>,
+    pub undocumented_unsafe_count: usize,
+    pub undocumented_extern_count: usize,
+    pub strict_clean: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundaryAuditReport {
+    pub schema_version: &'static str,
+    pub tool: &'static str,
+    pub file: String,
+    pub mode: &'static str,
+    pub strict: bool,
+    pub ok: bool,
+    pub capability_summary: CapabilitySummary,
+    pub extern_imports: Vec<AuditedExtern>,
+    pub unsafe_blocks: Vec<AuditedUnsafeBlock>,
+    pub raw_ops: Vec<AuditedRawOp>,
+    pub errors: Vec<serde_json::Value>,
+}
+
+fn byte_to_line_col_1based(src: &str, byte_pos: usize) -> (usize, usize) {
+    let clamped = byte_pos.min(src.len());
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (i, ch) in src.char_indices() {
+        if i >= clamped {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn skip_str_or_comment_bytes(bytes: &[u8], i: usize) -> Option<usize> {
+    let n = bytes.len();
+    if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        let mut j = i + 2;
+        while j < n && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return Some(j);
+    }
+    if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        let mut j = i + 2;
+        while j + 1 < n && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+            j += 1;
+        }
+        return Some((j + 2).min(n));
+    }
+    if bytes[i] == b'"' {
+        let mut j = i + 1;
+        while j < n {
+            if bytes[j] == b'\\' && j + 1 < n {
+                j += 2;
+                continue;
+            }
+            if bytes[j] == b'"' {
+                return Some(j + 1);
+            }
+            j += 1;
+        }
+        return Some(n);
+    }
+    None
+}
+
+fn is_ident_b(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn find_boundary_comment(src: &str, byte_pos: usize, prefixes: &[&str]) -> Option<String> {
+    let (line, _) = byte_to_line_col_1based(src, byte_pos);
+    if line <= 1 {
+        return None;
+    }
+    let lines: Vec<&str> = src.lines().collect();
+    let mut idx = (line - 2).min(lines.len().saturating_sub(1));
+    loop {
+        let t = lines[idx].trim();
+        if let Some(body) = t.strip_prefix("//") {
+            let trimmed = body.trim();
+            let upper = trimmed.to_ascii_uppercase();
+            if prefixes.iter().any(|p| upper.starts_with(p)) {
+                return Some(trimmed.to_string());
+            }
+            if idx == 0 {
+                break;
+            }
+            idx -= 1;
+            continue;
+        }
+        break;
+    }
+    None
+}
+
+fn classify_raw_op(name: &str, extern_names: &HashSet<&str>) -> Option<&'static str> {
+    if extern_names.contains(name) {
+        return Some("extern_c");
+    }
+    if matches!(name, "mmio_read32" | "mmio_write32" | "mmio_read8" | "mmio_write8" | "dsb" | "wfe") {
+        return Some("mmio");
+    }
+    if matches!(name, "alloc_bytes" | "free_bytes" | "realloc_bytes") {
+        return Some("alloc_raw");
+    }
+    if RAW_HW_INTRINSICS.contains(&name)
+        || matches!(name, "u64_to_ptr" | "ptr_to_u64")
+        || name.starts_with("ptr_read__")
+        || name.starts_with("ptr_write__")
+        || name.starts_with("drop_in_place__")
+    {
+        return Some("raw_ptr");
+    }
+    None
+}
+
+fn find_matching_brace_bytes(bytes: &[u8], open_pos: usize) -> usize {
+    let mut depth = 0i32;
+    let mut i = open_pos;
+    while i < bytes.len() {
+        if let Some(next) = skip_str_or_comment_bytes(bytes, i) {
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'{' {
+            depth += 1;
+        } else if bytes[i] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+pub fn audit_boundaries(
+    program: &Program,
+    file: &str,
+    source: &str,
+    mode: crate::codegen::CompileMode,
+    strict: bool,
+) -> BoundaryAuditReport {
+    let src = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let bytes = src.as_bytes();
+    let extern_names: HashSet<&str> = program.extern_fns.iter().map(|e| e.name.as_str()).collect();
+    let all_fns = program.all_functions();
+    let fn_map: BTreeMap<&str, &crate::FnDecl> = all_fns.iter().map(|f| (f.name.as_str(), *f)).collect();
+
+    let mut effects_set = std::collections::BTreeSet::new();
+    for f in &all_fns {
+        for e in &f.effects {
+            effects_set.insert(e.clone());
+        }
+    }
+
+    // 1. Audit `extern "C" fn` declarations with exact locations and doc comments
+    let mut extern_locs: BTreeMap<String, usize> = BTreeMap::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_str_or_comment_bytes(bytes, i) {
+            i = next;
+            continue;
+        }
+        if bytes[i..].starts_with(b"extern") && (i == 0 || !is_ident_b(bytes[i - 1])) {
+            let mut j = i + 6;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+            if bytes[j..].starts_with(b"\"C\"") {
+                j += 3;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+                if bytes[j..].starts_with(b"fn") && (j + 2 >= bytes.len() || !is_ident_b(bytes[j + 2])) {
+                    j += 2;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+                    let ns = j;
+                    while j < bytes.len() && is_ident_b(bytes[j]) { j += 1; }
+                    if j > ns {
+                        let name = &src[ns..j];
+                        extern_locs.entry(name.to_string()).or_insert(i);
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let mut extern_imports = Vec::new();
+    let mut raw_errors: Vec<serde_json::Value> = Vec::new();
+    let mut undocumented_extern_count = 0usize;
+    for ex in &program.extern_fns {
+        let pos = extern_locs.get(&ex.name).copied().unwrap_or(0);
+        let (line, col) = byte_to_line_col_1based(src, pos);
+        let comment = find_boundary_comment(src, pos, &["FFI:", "SAFETY:", "CONTRACT:"]);
+        let documented = comment.is_some();
+        if !documented {
+            undocumented_extern_count += 1;
+            if strict && extern_locs.contains_key(&ex.name) {
+                raw_errors.push(serde_json::json!({
+                    "code": "E0905",
+                    "severity": "error",
+                    "stage": "ffi_audit",
+                    "symbol": ex.name,
+                    "span": { "file": file, "start": pos, "end": pos + 6, "line": line, "col": col },
+                    "message": format!("Undocumented `extern \"C\" fn {}` (add `// FFI: ...` or `// SAFETY: ...` immediately above)", ex.name),
+                }));
+            }
+        }
+        extern_imports.push(AuditedExtern {
+            name: ex.name.clone(),
+            params: ex.params.len(),
+            ret_type: ex.ret_type.to_fef9(),
+            is_variadic: ex.is_variadic,
+            location: BoundaryLocation { file: file.into(), line, col },
+            documented,
+            contract_comment: comment,
+        });
+    }
+
+    // 2. Scan function bodies for `unsafe { ... }` blocks and raw operations
+    let mut fn_spans: Vec<(String, usize, usize)> = Vec::new();
+    i = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_str_or_comment_bytes(bytes, i) {
+            i = next;
+            continue;
+        }
+        if bytes[i..].starts_with(b"fn")
+            && (i == 0 || !is_ident_b(bytes[i - 1]))
+            && (i + 2 >= bytes.len() || !is_ident_b(bytes[i + 2]))
+        {
+            let line_start = src[..i].rfind('\n').map(|p| p + 1).unwrap_or(0);
+            if src[line_start..i].trim_start().starts_with("extern") {
+                i += 2;
+                continue;
+            }
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() { j += 1; }
+            let ns = j;
+            while j < bytes.len() && is_ident_b(bytes[j]) { j += 1; }
+            if j > ns {
+                let fname = src[ns..j].to_string();
+                let mut k = j;
+                while k < bytes.len() {
+                    if let Some(next) = skip_str_or_comment_bytes(bytes, k) {
+                        k = next;
+                        continue;
+                    }
+                    if bytes[k] == b'{' {
+                        let look = src[j..k].trim_end();
+                        if look.ends_with("pre") || look.contains("post(") {
+                            let end_c = find_matching_brace_bytes(bytes, k);
+                            k = end_c.saturating_add(1);
+                            continue;
+                        }
+                        let end_b = find_matching_brace_bytes(bytes, k);
+                        fn_spans.push((fname, k, end_b));
+                        i = end_b.saturating_add(1);
+                        break;
+                    }
+                    k += 1;
+                }
+                if k >= bytes.len() {
+                    i = j;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let mut unsafe_blocks = Vec::new();
+    let mut raw_ops = Vec::new();
+    let mut unsafe_fn_names: HashSet<String> = HashSet::new();
+    let mut undocumented_unsafe_count = 0usize;
+
+    for (fname, f_start, f_end) in &fn_spans {
+        let mut active_unsafe_idx: Option<usize> = None;
+        let mut active_unsafe_end: usize = 0;
+        let mut p = *f_start;
+        while p < *f_end && p < bytes.len() {
+            if let Some(idx) = active_unsafe_idx {
+                if p > active_unsafe_end {
+                    active_unsafe_idx = None;
+                } else {
+                    let _ = idx;
+                }
+            }
+            if let Some(next) = skip_str_or_comment_bytes(bytes, p) {
+                p = next;
+                continue;
+            }
+            if active_unsafe_idx.is_none()
+                && bytes[p..].starts_with(b"unsafe")
+                && (p == 0 || !is_ident_b(bytes[p - 1]))
+                && (p + 6 >= bytes.len() || !is_ident_b(bytes[p + 6]))
+            {
+                let mut q = p + 6;
+                while q < *f_end && bytes[q].is_ascii_whitespace() { q += 1; }
+                if q < *f_end && bytes[q] == b'{' {
+                    let u_end = find_matching_brace_bytes(bytes, q);
+                    let (line, col) = byte_to_line_col_1based(src, p);
+                    let comment = find_boundary_comment(src, p, &["SAFETY:", "CONTRACT:", "FFI:"]);
+                    let documented = comment.is_some();
+                    if !documented {
+                        undocumented_unsafe_count += 1;
+                        if strict {
+                            raw_errors.push(serde_json::json!({
+                                "code": "E0904",
+                                "severity": "error",
+                                "stage": "ffi_audit",
+                                "symbol": fname,
+                                "span": { "file": file, "start": p, "end": p + 6, "line": line, "col": col },
+                                "message": format!("Undocumented `unsafe {{ ... }}` block in `{}` (add `// SAFETY: ...` immediately above)", fname),
+                            }));
+                        }
+                    }
+                    let decl = fn_map.get(fname.as_str()).copied();
+                    unsafe_fn_names.insert(fname.clone());
+                    let idx = unsafe_blocks.len();
+                    unsafe_blocks.push(AuditedUnsafeBlock {
+                        function: fname.clone(),
+                        is_pub: decl.map(|d| d.is_pub).unwrap_or(false),
+                        declared_effects: decl.map(|d| d.effects.clone()).unwrap_or_default(),
+                        has_pre_contract: decl.map(|d| !d.pre_conds.is_empty()).unwrap_or(false),
+                        location: BoundaryLocation { file: file.into(), line, col },
+                        documented,
+                        safety_comment: comment,
+                        raw_ops_inside: Vec::new(),
+                    });
+                    active_unsafe_idx = Some(idx);
+                    active_unsafe_end = u_end;
+                    p = q.saturating_add(1);
+                    continue;
+                }
+            }
+            if is_ident_b(bytes[p]) && (p == 0 || !is_ident_b(bytes[p - 1])) {
+                let id_start = p;
+                while p < *f_end && is_ident_b(bytes[p]) { p += 1; }
+                let ident = &src[id_start..p];
+                let mut ws = p;
+                while ws < *f_end && bytes[ws].is_ascii_whitespace() { ws += 1; }
+                if ws < *f_end && bytes[ws] == b'(' {
+                    if let Some(kind) = classify_raw_op(ident, &extern_names) {
+                        let in_unsafe = if let Some(idx) = active_unsafe_idx {
+                            if id_start <= active_unsafe_end {
+                                let ops = &mut unsafe_blocks[idx].raw_ops_inside;
+                                if !ops.iter().any(|s| s == ident) {
+                                    ops.push(ident.to_string());
+                                }
+                                true
+                            } else {
+                                active_unsafe_idx = None;
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        let (line, col) = byte_to_line_col_1based(src, id_start);
+                        raw_ops.push(AuditedRawOp {
+                            function: fname.clone(),
+                            op: ident.to_string(),
+                            kind,
+                            in_unsafe,
+                            location: BoundaryLocation { file: file.into(), line, col },
+                        });
+                    }
+                }
+                continue;
+            }
+            p += 1;
+        }
+    }
+
+    // 3. Reuse E0901 / E0902 semantic audit errors
+    for e in audit_program(program) {
+        raw_errors.push(serde_json::to_value(e).unwrap());
+    }
+    let errors = crate::diag::enrich_diagnostics(raw_errors, file, src);
+    let total_fns = all_fns.len();
+    let unsafe_fns = unsafe_fn_names.len();
+    let safe_fns = total_fns.saturating_sub(unsafe_fns);
+    let strict_clean = errors.is_empty() && undocumented_unsafe_count == 0 && undocumented_extern_count == 0;
+    let mode_str = match mode {
+        crate::codegen::CompileMode::Bare => "bare",
+        crate::codegen::CompileMode::Managed => "managed",
+    };
+
+    BoundaryAuditReport {
+        schema_version: "1.0",
+        tool: concat!("fef9-audit ", env!("CARGO_PKG_VERSION")),
+        file: file.into(),
+        mode: mode_str,
+        strict,
+        ok: errors.is_empty(),
+        capability_summary: CapabilitySummary {
+            total_fns,
+            safe_fns,
+            unsafe_fns,
+            unsafe_block_count: unsafe_blocks.len(),
+            extern_count: extern_imports.len(),
+            raw_op_count: raw_ops.len(),
+            effects_used: effects_set.into_iter().collect(),
+            undocumented_unsafe_count,
+            undocumented_extern_count,
+            strict_clean,
+        },
+        extern_imports,
+        unsafe_blocks,
+        raw_ops,
+        errors,
+    }
+}

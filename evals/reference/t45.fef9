@@ -1,0 +1,23 @@
+module eval::t45
+
+use std::sync
+use std::thread
+
+pub fn worker(raw: i64) -> i64
+    effects [alloc, concurrent]
+{
+    let mut m = MutexI64::from_raw(raw)
+    let _ = m.add(21)
+    m.ctrl = u64_to_ptr(0)
+    return 1
+}
+
+pub fn main() -> i32
+    effects [alloc, concurrent, io]
+{
+    let m = MutexI64::new(21)
+    let mut h = spawn(worker, m.to_raw())
+    let _ = h.join()
+    print_i64(m.get())
+    return 0
+}

@@ -132,7 +132,7 @@ impl<T> Arena<T> {
             len: 0,
             cap: 0,
             gen: 1,
-            arena_tag: next_arena_id() | 1,
+            arena_tag: 1,
             align_bytes: 16,
             stride: esz
         }
@@ -238,6 +238,9 @@ impl<T> Arena<T> {
         if extra <= 0 { return }
         let need = self.len + extra
         if need <= self.cap { return }
+        if (self.arena_tag >> 16) == 0 {
+            self.arena_tag = next_arena_id() | (self.gen & 65535)
+        }
         if !arena_is_pow2(self.align_bytes) {
             arena_trap("[ARENA E0708] Invalid alignment: must be power of two")
         }

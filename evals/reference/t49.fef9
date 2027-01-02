@@ -1,0 +1,11 @@
+module eval::t49
+
+// MODE: bare
+
+pub fn mmio_write_reg(addr: u64, val: u32)
+    effects [hw_io]
+    pre { (addr & 3) == 0 }
+{
+    // SAFETY: `pre` checks 4-byte alignment; caller supplies a valid MMIO register address.
+    unsafe { mmio_write32(addr, val) }
+}

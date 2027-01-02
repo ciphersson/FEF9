@@ -1,0 +1,15 @@
+module eval::t20
+
+pub fn max_of<T>(a: T, b: T) -> T
+    effects [no_alloc]
+{
+    if a > b { return a }
+    return b
+}
+
+@test
+pub fn test_max_of()
+    effects [no_alloc]
+{
+    if max_of::<i64>(11, 29) != 29 { return }
+}

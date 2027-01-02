@@ -1,53 +1,53 @@
 {
   "01_matmul": {
     "fef9": {
-      "median_ms": 137.427,
-      "p95_ms": 142.245,
-      "min_ms": 132.715
+      "median_ms": 140.567,
+      "p95_ms": 142.747,
+      "min_ms": 137.653
     },
     "cpp": {
-      "median_ms": 290.792,
-      "p95_ms": 311.924,
-      "min_ms": 269.82
+      "median_ms": 313.235,
+      "p95_ms": 409.242,
+      "min_ms": 297.304
     },
     "rust": {
-      "median_ms": 293.422,
-      "p95_ms": 312.84,
-      "min_ms": 280.135
+      "median_ms": 299.007,
+      "p95_ms": 305.877,
+      "min_ms": 289.278
     }
   },
   "02_lu_solve": {
     "fef9": {
-      "median_ms": 15.095,
-      "p95_ms": 15.23,
-      "min_ms": 14.861
+      "median_ms": 15.435,
+      "p95_ms": 16.027,
+      "min_ms": 15.209
     },
     "cpp": {
-      "median_ms": 15.181,
-      "p95_ms": 15.415,
-      "min_ms": 15.056
+      "median_ms": 15.384,
+      "p95_ms": 15.914,
+      "min_ms": 15.035
     },
     "rust": {
-      "median_ms": 15.391,
-      "p95_ms": 15.612,
-      "min_ms": 15.292
+      "median_ms": 15.61,
+      "p95_ms": 16.109,
+      "min_ms": 15.178
     }
   },
   "03_bump_alloc": {
     "fef9": {
-      "median_ms": 5.096,
-      "p95_ms": 5.368,
-      "min_ms": 4.978
+      "median_ms": 5.221,
+      "p95_ms": 5.339,
+      "min_ms": 5.104
     },
     "cpp": {
-      "median_ms": 25.615,
-      "p95_ms": 26.272,
-      "min_ms": 25.361
+      "median_ms": 26.833,
+      "p95_ms": 29.476,
+      "min_ms": 26.581
     },
     "rust": {
-      "median_ms": 6.911,
-      "p95_ms": 7.746,
-      "min_ms": 6.824
+      "median_ms": 7.052,
+      "p95_ms": 7.574,
+      "min_ms": 6.797
     }
   }
 }

@@ -1,0 +1,16 @@
+module eval::t13
+
+pub pure fn square_pos(x: i64) -> i64
+    effects [no_alloc]
+    pre { x > 0 }
+    post(res) { res == x * x }
+{
+    return x * x
+}
+
+@test
+pub fn test_square_pos()
+    effects [no_alloc]
+{
+    if square_pos(9) != 81 { return }
+}

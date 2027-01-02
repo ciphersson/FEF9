@@ -1,0 +1,15 @@
+module eval::t40
+
+pub pure fn add_big(a: i128, b: i128) -> i128
+    effects [no_alloc]
+{
+    return a + b
+}
+
+@test
+pub fn test_i128()
+    effects [no_alloc]
+{
+    let big: i128 = 1000000000000 as i128
+    if add_big(big, big) != (2000000000000 as i128) { return }
+}

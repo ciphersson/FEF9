@@ -8,6 +8,7 @@ pub mod debuginfo;
 pub mod diag;
 pub mod driver;
 pub mod effects;
+pub mod fast_eval;
 pub mod ffi_audit;
 pub mod fmt_lint;
 pub mod frontend;

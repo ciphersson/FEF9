@@ -1,0 +1,8 @@
+module eval::t60
+
+pub pure fn loud() -> i32
+    effects [io]
+{
+    println_str("loud")
+    return 0
+}

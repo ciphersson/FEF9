@@ -1,0 +1,11 @@
+module eval::t34
+
+use std::crypto
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let h = sha256_hex("abc")
+    print_i64(h.len())
+    return 0
+}

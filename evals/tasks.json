@@ -1,0 +1,402 @@
+{
+  "schema_version": "1.0",
+  "total_tasks": 60,
+  "tasks": [
+    {
+      "id": "t01",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Sum integers from 1 to n with a for loop."
+    },
+    {
+      "id": "t02",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Compute iterative factorial for non-negative n."
+    },
+    {
+      "id": "t03",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Find GCD using Euclidean algorithm in a loop."
+    },
+    {
+      "id": "t04",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Clamp integer x into [lo, hi]."
+    },
+    {
+      "id": "t05",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Return nth Fibonacci number iteratively."
+    },
+    {
+      "id": "t06",
+      "category": "syntax_control",
+      "kind": "fast_test",
+      "prompt": "Count Collatz steps until n reaches 1 using loop/break."
+    },
+    {
+      "id": "t07",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Read a borrowed slice of i64 and return its sum without moving."
+    },
+    {
+      "id": "t08",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Borrow a struct by shared reference and compute Manhattan norm."
+    },
+    {
+      "id": "t09",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Split an array into two disjoint borrowed slices and sum both."
+    },
+    {
+      "id": "t10",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Return an owned struct value instead of a dangling reference."
+    },
+    {
+      "id": "t11",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Pass two shared references to the same value cleanly."
+    },
+    {
+      "id": "t12",
+      "category": "ownership_borrow",
+      "kind": "fast_test",
+      "prompt": "Read disjoint fields of a struct safely via helper."
+    },
+    {
+      "id": "t13",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Write a pure function with pre and post contracts."
+    },
+    {
+      "id": "t14",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Compose two pure no_alloc functions."
+    },
+    {
+      "id": "t15",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Use canonical sorted effects [alloc, io] on a helper declaration (no call in pure test)."
+    },
+    {
+      "id": "t16",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Write a pure integer power function with postcondition."
+    },
+    {
+      "id": "t17",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Write a pure triangle-number formula matching iterative sum."
+    },
+    {
+      "id": "t18",
+      "category": "effects_purity",
+      "kind": "fast_test",
+      "prompt": "Write a pure leap-year checker."
+    },
+    {
+      "id": "t19",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Write generic identity<T> function."
+    },
+    {
+      "id": "t20",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Write generic max_of<T> function."
+    },
+    {
+      "id": "t21",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Write generic min_of<T> function."
+    },
+    {
+      "id": "t22",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Implement a custom trait Scorable for a struct."
+    },
+    {
+      "id": "t23",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Instantiate a generic function with both i64 and f64."
+    },
+    {
+      "id": "t24",
+      "category": "generics_traits",
+      "kind": "fast_test",
+      "prompt": "Define a generic struct Boxed<T> and read its inner field."
+    },
+    {
+      "id": "t25",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Define a tagged enum Expr and evaluate it with exhaustive match."
+    },
+    {
+      "id": "t26",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Chain two Result-returning divisions with ?."
+    },
+    {
+      "id": "t27",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Propagate Option::None using ?."
+    },
+    {
+      "id": "t28",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Match integer literals with wildcard arm."
+    },
+    {
+      "id": "t29",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Check Result helpers is_ok and is_err."
+    },
+    {
+      "id": "t30",
+      "category": "enums_error_handling",
+      "kind": "fast_test",
+      "prompt": "Use a tagged enum Shape to compute area."
+    },
+    {
+      "id": "t31",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Create a String, push text, and print its length.",
+      "expected_stdout": "9\n"
+    },
+    {
+      "id": "t32",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Push 5 integers into Vec<i64> and print their sum.",
+      "expected_stdout": "15\n"
+    },
+    {
+      "id": "t33",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Insert and retrieve entries from HashMap<i64, i64>.",
+      "expected_stdout": "42\n"
+    },
+    {
+      "id": "t34",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Compute SHA-256 hex digest length via std::crypto.",
+      "expected_stdout": "64\n"
+    },
+    {
+      "id": "t35",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Allocate and read an element in safe std::arena.",
+      "expected_stdout": "77\n"
+    },
+    {
+      "id": "t36",
+      "category": "collections_strings",
+      "kind": "native_run",
+      "prompt": "Validate a JSON string via std::json.",
+      "expected_stdout": "1\n"
+    },
+    {
+      "id": "t37",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Multiply two 2x2 f64 matrices with @ operator."
+    },
+    {
+      "id": "t38",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Compute dot product of two 4-element f64 arrays."
+    },
+    {
+      "id": "t39",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Perform f32 addition and cast back to i64."
+    },
+    {
+      "id": "t40",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Use i128 arithmetic without 64-bit overflow."
+    },
+    {
+      "id": "t41",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Use u128 multiplication."
+    },
+    {
+      "id": "t42",
+      "category": "numeric_matrix",
+      "kind": "fast_test",
+      "prompt": "Compute integer square root via sqrt builtin."
+    },
+    {
+      "id": "t43",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Await YieldOnce in an async fn and run with block_on.",
+      "expected_stdout": "36\n"
+    },
+    {
+      "id": "t44",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Run AtomicI64 fetch_add and print final value.",
+      "expected_stdout": "42\n"
+    },
+    {
+      "id": "t45",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Update MutexI64 across a spawned thread.",
+      "expected_stdout": "42\n"
+    },
+    {
+      "id": "t46",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Run two sequential awaits inside one async fn.",
+      "expected_stdout": "42\n"
+    },
+    {
+      "id": "t47",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Use AtomicBool store and load.",
+      "expected_stdout": "1\n"
+    },
+    {
+      "id": "t48",
+      "category": "async_concurrency",
+      "kind": "native_run",
+      "prompt": "Spawn a pure worker thread and join its return value.",
+      "expected_stdout": "42\n"
+    },
+    {
+      "id": "t49",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Write a bare-metal aligned MMIO 32-bit write helper with SAFETY comment.",
+      "bare": true
+    },
+    {
+      "id": "t50",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Write a bare-metal aligned MMIO 32-bit read helper with SAFETY comment.",
+      "bare": true
+    },
+    {
+      "id": "t51",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Initialize a bare-metal static mut scratch array safely.",
+      "bare": true
+    },
+    {
+      "id": "t52",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Implement constant-time byte equality in bare-metal mode.",
+      "bare": true
+    },
+    {
+      "id": "t53",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Implement a bounded raw byte reader with SAFETY comment in bare mode.",
+      "bare": true
+    },
+    {
+      "id": "t54",
+      "category": "bare_metal_security",
+      "kind": "bare_audit",
+      "prompt": "Issue a documented WFE barrier in bare mode.",
+      "bare": true
+    },
+    {
+      "id": "t55",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for missing io effect (E0503).",
+      "expected_error_code": "E0503",
+      "starter_file": "repair_starters/t55.fef9",
+      "require_strict_audit": false
+    },
+    {
+      "id": "t56",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for missing unsafe block around raw pointer op (E0901).",
+      "expected_error_code": "E0901",
+      "starter_file": "repair_starters/t56.fef9",
+      "require_strict_audit": false
+    },
+    {
+      "id": "t57",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for forbidden manual lifetime annotation (E0401).",
+      "expected_error_code": "E0401",
+      "starter_file": "repair_starters/t57.fef9",
+      "require_strict_audit": false
+    },
+    {
+      "id": "t58",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for assignment to immutable binding (E0308).",
+      "expected_error_code": "E0308",
+      "starter_file": "repair_starters/t58.fef9",
+      "require_strict_audit": false
+    },
+    {
+      "id": "t59",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for non-exhaustive match (E0314).",
+      "expected_error_code": "E0314",
+      "starter_file": "repair_starters/t59.fef9",
+      "require_strict_audit": false
+    },
+    {
+      "id": "t60",
+      "category": "single_turn_repair",
+      "kind": "single_turn_repair",
+      "prompt": "Single-turn fix for impure io effect inside pure fn (E0504).",
+      "expected_error_code": "E0504",
+      "starter_file": "repair_starters/t60.fef9",
+      "require_strict_audit": false
+    }
+  ]
+}

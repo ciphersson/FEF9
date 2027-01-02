@@ -1,0 +1,24 @@
+module eval::t08
+
+struct Vec2 {
+    x: i64,
+    y: i64
+}
+
+pub fn manhattan(v: &Vec2) -> i64
+    effects [no_alloc]
+{
+    let mut ax = v.x
+    if ax < 0 { ax = 0 - ax }
+    let mut ay = v.y
+    if ay < 0 { ay = 0 - ay }
+    return ax + ay
+}
+
+@test
+pub fn test_manhattan()
+    effects [no_alloc]
+{
+    let p = Vec2 { x: -3, y: 7 }
+    if manhattan(&p) != 10 { return }
+}

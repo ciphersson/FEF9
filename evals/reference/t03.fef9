@@ -1,0 +1,21 @@
+module eval::t03
+
+pub fn gcd(a_in: i64, b_in: i64) -> i64
+    effects [no_alloc]
+{
+    let mut a = a_in
+    let mut b = b_in
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    return a
+}
+
+@test
+pub fn test_gcd()
+    effects [no_alloc]
+{
+    if gcd(54, 24) != 6 { return }
+}

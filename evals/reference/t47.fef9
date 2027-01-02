@@ -1,0 +1,16 @@
+module eval::t47
+
+use std::sync
+
+pub fn main() -> i32
+    effects [alloc, concurrent, io]
+{
+    let mut flag = AtomicBool::new(false)
+    flag.store(true)
+    if flag.load() {
+        print_i64(1)
+    } else {
+        print_i64(0)
+    }
+    return 0
+}

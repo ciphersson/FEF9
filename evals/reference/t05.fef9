@@ -1,0 +1,22 @@
+module eval::t05
+
+pub fn fib(n: i64) -> i64
+    effects [no_alloc]
+{
+    if n <= 1 { return n }
+    let mut a: i64 = 0
+    let mut b: i64 = 1
+    for _i in 2..(n + 1) {
+        let next = a + b
+        a = b
+        b = next
+    }
+    return b
+}
+
+@test
+pub fn test_fib()
+    effects [no_alloc]
+{
+    if fib(10) != 55 { return }
+}

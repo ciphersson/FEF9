@@ -1,0 +1,32 @@
+module eval::t27
+
+pub fn half_even(n: i64) -> Option<i64>
+    effects [no_alloc]
+{
+    if (n % 2) != 0 {
+        return Option::<i64>::None
+    }
+    return Option::<i64>::Some(n / 2)
+}
+
+pub fn quarter_mult4(n: i64) -> Option<i64>
+    effects [no_alloc]
+{
+    let h = half_even(n)?
+    let q = half_even(h)?
+    return Option::<i64>::Some(q)
+}
+
+@test
+pub fn test_option_try()
+    effects [no_alloc]
+{
+    match quarter_mult4(16) {
+        Some(v) => { if v != 4 { return } }
+        None => { return }
+    }
+    match quarter_mult4(10) {
+        Some(_) => { return }
+        None => {}
+    }
+}

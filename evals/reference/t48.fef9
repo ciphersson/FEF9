@@ -1,0 +1,18 @@
+module eval::t48
+
+use std::thread
+
+pub fn compute(x: i64) -> i64
+    effects [concurrent]
+{
+    return x * 7
+}
+
+pub fn main() -> i32
+    effects [alloc, concurrent, io]
+{
+    let mut h = spawn(compute, 6)
+    let r = h.join()
+    print_i64(r)
+    return 0
+}

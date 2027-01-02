@@ -1,0 +1,14 @@
+module eval::t55
+
+pub fn noisy()
+    effects [io]
+{
+    println_str("hi")
+}
+
+pub fn quiet() -> i32
+    effects [no_alloc]
+{
+    noisy()
+    return 0
+}

@@ -1,0 +1,21 @@
+module eval::t15
+
+pub pure fn check_flag(v: i64) -> bool
+    effects [no_alloc]
+{
+    return v > 0
+}
+
+pub fn log_stub(v: i64) -> i64
+    effects [alloc, io]
+{
+    print_i64(v)
+    return v
+}
+
+@test
+pub fn test_effect_purity()
+    effects [no_alloc]
+{
+    if !check_flag(3) { return }
+}

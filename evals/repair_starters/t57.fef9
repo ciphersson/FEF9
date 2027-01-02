@@ -1,0 +1,7 @@
+module eval::t57
+
+pub fn first<'a>(s: &str) -> i64
+    effects [no_alloc]
+{
+    return s.len
+}

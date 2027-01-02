@@ -1,0 +1,17 @@
+module eval::t35
+
+use std::arena
+
+struct Node {
+    val: i64
+}
+
+pub fn main() -> i32
+    effects [alloc, io]
+{
+    let mut a: Arena<Node> = Arena::<Node>::new()
+    let r = a.alloc(Node { val: 77 })
+    let n = a.get_checked(r)
+    print_i64(n.val)
+    return 0
+}

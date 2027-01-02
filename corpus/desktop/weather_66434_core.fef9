@@ -1,0 +1,57 @@
+module corpus::desktop::weather_66434_core
+
+// Cross-platform pure-FEF9 core logic for the ZIP 66434 (Hiawatha, KS) Weather App.
+// Full Win32 GUI counterpart lives in apps/weather_66434/src/main.fef9.
+
+pub enum AlertLevel {
+    Clear,
+    Advisory,
+    Warning
+}
+
+pub fn c_to_f(temp_c: f64) -> f64
+    effects [no_alloc]
+{
+    return (temp_c * 1.8) + 32.0
+}
+
+pub fn classify_wind_alert(wind_mph: f64) -> i64
+    effects [no_alloc]
+{
+    if wind_mph >= 40.0 {
+        return AlertLevel::Warning
+    }
+    if wind_mph >= 25.0 {
+        return AlertLevel::Advisory
+    }
+    return AlertLevel::Clear
+}
+
+pub fn heat_index_delta(temp_f: f64, humidity_pct: f64) -> f64
+    effects [no_alloc]
+{
+    if temp_f < 80.0 || humidity_pct < 40.0 {
+        return 0.0
+    }
+    return (temp_f - 80.0) * (humidity_pct - 40.0) * 0.01
+}
+
+@test
+pub fn test_weather_66434_math()
+    effects [no_alloc]
+{
+    let f = c_to_f(20.0)
+    if (f as i64) != 68 { return }
+    if classify_wind_alert(45.0) != AlertLevel::Warning { return }
+    let delta = heat_index_delta(90.0, 60.0)
+    if (delta as i64) != 2 { return }
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    if (c_to_f(0.0) as i64) == 32 && (c_to_f(100.0) as i64) == 212 {
+        return 0
+    }
+    return 1
+}

@@ -1,0 +1,25 @@
+module eval::t22
+
+trait Scorable {
+    fn score(&self) -> i64
+}
+
+struct Entry {
+    points: i64
+}
+
+impl Scorable for Entry {
+    pub fn score(&self) -> i64
+        effects [no_alloc]
+    {
+        return self.points * 3
+    }
+}
+
+@test
+pub fn test_trait_score()
+    effects [no_alloc]
+{
+    let e = Entry { points: 14 }
+    if e.score() != 42 { return }
+}

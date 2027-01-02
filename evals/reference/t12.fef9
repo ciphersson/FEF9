@@ -1,0 +1,26 @@
+module eval::t12
+
+struct Rect {
+    w: i64,
+    h: i64
+}
+
+pub fn area(r: &Rect) -> i64
+    effects [no_alloc]
+{
+    return r.w * r.h
+}
+
+pub fn perim(r: &Rect) -> i64
+    effects [no_alloc]
+{
+    return (r.w + r.h) * 2
+}
+
+@test
+pub fn test_rect_borrows()
+    effects [no_alloc]
+{
+    let r = Rect { w: 4, h: 7 }
+    if area(&r) != 28 || perim(&r) != 22 { return }
+}

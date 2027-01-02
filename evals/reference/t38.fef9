@@ -1,0 +1,21 @@
+module eval::t38
+
+pub pure fn dot4(a: &[f64], b: &[f64]) -> f64
+    effects [no_alloc]
+    pre { a.len == b.len }
+{
+    let mut acc: f64 = 0.0
+    for i in 0..a.len {
+        acc += a[i] * b[i]
+    }
+    return acc
+}
+
+@test
+pub fn test_dot4()
+    effects [no_alloc]
+{
+    let x: f64[4] = [1.0, 2.0, 3.0, 4.0]
+    let y: f64[4] = [2.0, 2.0, 2.0, 2.0]
+    if (dot4(&x[0..4], &y[0..4]) as i64) != 20 { return }
+}

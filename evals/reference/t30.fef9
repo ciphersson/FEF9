@@ -1,0 +1,23 @@
+module eval::t30
+
+enum Shape {
+    Square(i64),
+    Rect(i64, i64)
+}
+
+pub fn shape_area(s: Shape) -> i64
+    effects [no_alloc]
+{
+    match s {
+        Shape::Square(side) => { return side * side }
+        Shape::Rect(w, h) => { return w * h }
+    }
+}
+
+@test
+pub fn test_shape_area()
+    effects [no_alloc]
+{
+    if shape_area(Shape::Square(6)) != 36 { return }
+    if shape_area(Shape::Rect(4, 9)) != 36 { return }
+}

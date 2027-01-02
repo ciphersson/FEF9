@@ -1,0 +1,14 @@
+module eval::t41
+
+pub pure fn scale_u128(x: u128) -> u128
+    effects [no_alloc]
+{
+    return x * (3 as u128)
+}
+
+@test
+pub fn test_u128()
+    effects [no_alloc]
+{
+    if scale_u128(14 as u128) != (42 as u128) { return }
+}

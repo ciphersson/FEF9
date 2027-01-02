@@ -1,0 +1,21 @@
+module eval::t09
+
+pub fn sum_slice(s: &[i64]) -> i64
+    effects [no_alloc]
+{
+    let mut acc: i64 = 0
+    for i in 0..s.len {
+        acc += s[i]
+    }
+    return acc
+}
+
+@test
+pub fn test_disjoint_slices()
+    effects [no_alloc]
+{
+    let arr: i64[6] = [1, 2, 3, 4, 5, 6]
+    let left = sum_slice(&arr[0..3])
+    let right = sum_slice(&arr[3..6])
+    if (left + right) != 21 { return }
+}

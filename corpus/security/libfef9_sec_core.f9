@@ -1,0 +1,70 @@
+module corpus::security::sec_core
+
+// Security Core Reference Module (libfef9_sec_core.f9)
+// Demonstrates strict boundary separation: pure constant-time helpers plus
+// one documented `unsafe` wrapper with `pre` bounds contracts.
+
+pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool
+    effects [no_alloc]
+{
+    if a.len != b.len {
+        return false
+    }
+    let mut diff: u64 = 0
+    for i in 0..a.len {
+        diff = diff | ((a[i] ^ b[i]) as u64)
+    }
+    return diff == 0
+}
+
+pub fn parse_tlv_length(buf: &[u8]) -> Option<i64>
+    effects [no_alloc]
+{
+    if buf.len < 3 {
+        return None
+    }
+    let len = ((buf[1] as i64) << 8) | (buf[2] as i64)
+    if len < 0 || (3 + len) > buf.len {
+        return None
+    }
+    return Some(len)
+}
+
+pub fn safe_read_bounded_u8(buf: ptr, len: i64, idx: i64) -> u8
+    effects [no_alloc]
+    pre { len > 0 && idx >= 0 && idx < len }
+{
+    // SAFETY: Caller supplies a live readable buffer of `len` bytes; `pre` enforces `0 <= idx < len`.
+    unsafe { return ptr_read_u8(buf, idx) }
+}
+
+@test
+pub fn test_ct_eq_and_tlv()
+    effects [no_alloc]
+{
+    let k1: u8[4] = [0x41, 0x42, 0x43, 0x44]
+    let k2: u8[4] = [0x41, 0x42, 0x43, 0x44]
+    let k3: u8[4] = [0x41, 0x42, 0x43, 0x45]
+    if !ct_eq_bytes(&k1[0..4], &k2[0..4]) { return }
+    if ct_eq_bytes(&k1[0..4], &k3[0..4]) { return }
+    let pkt: u8[6] = [0x01, 0x00, 0x03, 0xAA, 0xBB, 0xCC]
+    match parse_tlv_length(&pkt[0..6]) {
+        Some(n) => {
+            if n != 3 { return }
+        }
+        None => { return }
+    }
+}
+
+pub fn main() -> i32
+    effects [no_alloc]
+{
+    let pkt: u8[6] = [0x01, 0x00, 0x03, 0xAA, 0xBB, 0xCC]
+    match parse_tlv_length(&pkt[0..6]) {
+        Some(n) => {
+            if n == 3 { return 0 }
+            return 1
+        }
+        None => { return 2 }
+    }
+}

@@ -1,0 +1,13 @@
+module eval::t24
+
+struct Boxed<T> {
+    inner: T
+}
+
+@test
+pub fn test_generic_struct()
+    effects [no_alloc]
+{
+    let b = Boxed::<i64> { inner: 99 }
+    if b.inner != 99 { return }
+}

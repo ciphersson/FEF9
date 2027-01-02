@@ -1,0 +1,19 @@
+module eval::t11
+
+struct Counter {
+    val: i64
+}
+
+pub fn add_counts(a: &Counter, b: &Counter) -> i64
+    effects [no_alloc]
+{
+    return a.val + b.val
+}
+
+@test
+pub fn test_shared_refs()
+    effects [no_alloc]
+{
+    let c = Counter { val: 21 }
+    if add_counts(&c, &c) != 42 { return }
+}
